@@ -107,3 +107,7 @@ SDL_VIDEODRIVER=offscreen ./cubedrop --shots /tmp/shots   # every screen, as PPM
 Each ride that builds nothing makes the next one 6% easier, up to 60%, until a building goes up.
 
 Difficulty lives in the constants at the top of `core/run.blood`. Run the balance report after changing them.
+
+## License
+
+[MIT](LICENSE)
