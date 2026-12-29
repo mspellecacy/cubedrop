@@ -1,0 +1,177 @@
+namespace gfx
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+/// A rotation, as a unit quaternion.
+@derive(Copy)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+/// Linear colour with alpha.
+@derive(Copy)
+pub struct Col { r: f32, g: f32, b: f32, a: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+pub fn all(s: f32) -> V3 { V3 { x: s, y: s, z: s } }
+pub fn add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn mul(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+pub fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+pub fn norm(a: V3) -> V3 {
+    let l = length(a)
+    if l < 0.000001 { V3 { x: 0.0, y: 1.0, z: 0.0 } } else { mul(a, 1.0 / l) }
+}
+pub fn mix3(a: V3, b: V3, t: f32) -> V3 { add(mul(a, 1.0 - t), mul(b, t)) }
+
+pub const NO_TURN: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+pub fn turn(axis: V3, angle: f32) -> Quat {
+    let a = norm(axis)
+    let s = std.f32.sin(angle * 0.5)
+    Quat { x: a.x * s, y: a.y * s, z: a.z * s, w: std.f32.cos(angle * 0.5) }
+}
+
+/// First `b`, then `a`.
+pub fn then(b: Quat, a: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+pub fn rotate(q: Quat, v: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = add(cross(u, v), mul(v, q.w))
+    add(v, mul(cross(u, t), 2.0))
+}
+
+/// The rotation that takes +y to `dir`.
+pub fn aim(dir: V3) -> Quat {
+    let d = norm(dir)
+    if d.y > 0.9999 { return NO_TURN }
+    if d.y < -0.9999 { return Quat { x: 1.0, y: 0.0, z: 0.0, w: 0.0 } }
+    let c = cross(v3(0.0, 1.0, 0.0), d)
+    let w = 1.0 + d.y
+    let l = std.f32.sqrt(dot(c, c) + w * w)
+    Quat { x: c.x / l, y: c.y / l, z: c.z / l, w: w / l }
+}
+
+pub fn rgb(r: f32, g: f32, b: f32) -> Col { Col { r, g, b, a: 1.0 } }
+pub fn fade(c: Col, a: f32) -> Col { Col { r: c.r, g: c.g, b: c.b, a: c.a * a } }
+pub fn mixc(a: Col, b: Col, t: f32) -> Col {
+    Col { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+pub fn unit(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+pub fn ease(t: f32) -> f32 { let x = unit(t); x * x * (3.0 - 2.0 * x) }
+/// Rushes past 1 and settles back.
+pub fn spring(t: f32) -> f32 {
+    let x = unit(t) - 1.0
+    1.0 + 2.7 * x * x * x + 1.7 * x * x
+}
+pub fn sin(x: f32) -> f32 { std.f32.sin(x) }
+pub fn cos(x: f32) -> f32 { std.f32.cos(x) }
+
+/// A repeatable pseudo-random number in 0..1 for a pair of integers.
+pub fn hash(a: i32, b: i32) -> f32 {
+    let v = std.f32.sin(a.to_f32() * 12.9898 + b.to_f32() * 78.233) * 43758.547
+    v - std.f32.floor(v)
+}
+
+// 4x4 matrices are 16 floats, column by column.
+
+pub fn m_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(16, 0.0)
+    for c in 0..4u64 {
+        for r in 0..4u64 {
+            let s: f32 = 0.0
+            for k in 0..4u64 { s += a[k * 4 + r] * b[c * 4 + k] }
+            out[c * 4 + r] = s
+        }
+    }
+    out
+}
+
+pub fn m_perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Vec<f32> {
+    let f = 1.0 / std.f32.tan(fovy * 0.5)
+    [
+        f / aspect, 0.0, 0.0, 0.0
+        0.0, f, 0.0, 0.0
+        0.0, 0.0, (far + near) / (near - far), -1.0
+        0.0, 0.0, 2.0 * far * near / (near - far), 0.0
+    ]
+}
+
+pub fn m_ortho(s: f32, near: f32, far: f32) -> Vec<f32> {
+    [
+        1.0 / s, 0.0, 0.0, 0.0
+        0.0, 1.0 / s, 0.0, 0.0
+        0.0, 0.0, 2.0 / (near - far), 0.0
+        0.0, 0.0, (far + near) / (near - far), 1.0
+    ]
+}
+
+@derive(Copy)
+pub struct Camera {
+    eye: V3
+    right: V3
+    up: V3
+    ahead: V3
+    fovy: f32
+    aspect: f32
+}
+
+pub fn Camera.look(eye: V3, target: V3, roll: f32, fovy: f32, aspect: f32) -> Camera {
+    let ahead = norm(sub(target, eye))
+    let right = norm(cross(ahead, v3(sin(roll), cos(roll), 0.0)))
+    Camera { eye, right, up: cross(right, ahead), ahead, fovy, aspect }
+}
+
+pub fn Camera.matrix(c: Camera) -> Vec<f32> {
+    let r = c.right
+    let u = c.up
+    let a = c.ahead
+    [
+        r.x, u.x, -a.x, 0.0
+        r.y, u.y, -a.y, 0.0
+        r.z, u.z, -a.z, 0.0
+        -dot(r, c.eye), -dot(u, c.eye), dot(a, c.eye), 1.0
+    ]
+}
+
+/// Where the ray through a screen point (each axis -1..1) meets the plane `z`.
+pub fn Camera.on_plane(c: Camera, sx: f32, sy: f32, z: f32) -> V3 {
+    let t = std.f32.tan(c.fovy * 0.5)
+    let d = add(c.ahead, add(mul(c.right, sx * t * c.aspect), mul(c.up, sy * t)))
+    let k = (z - c.eye.z) / d.z
+    add(c.eye, mul(d, k))
+}
+
+/// A world point on the screen, each axis -1..1.
+pub fn Camera.project(c: Camera, p: V3) -> V3 {
+    let d = sub(p, c.eye)
+    let t = std.f32.tan(c.fovy * 0.5)
+    let depth = std.f32.max(dot(d, c.ahead), 0.01)
+    v3(dot(d, c.right) / (depth * t * c.aspect), dot(d, c.up) / (depth * t), depth)
+}
+
+fn straight(v: u32) -> f32 { std.f32.pow((v & 255).to_f32() / 255.0, 2.2) }
+
+/// `0xRRGGBB` as it looks on screen, in linear light.
+pub fn hex(c: u32) -> Col {
+    Col { r: straight(c >> 16), g: straight(c >> 8), b: straight(c), a: 1.0 }
+}
+/// `0xRRGGBB` for the interface, which is drawn after the light.
+pub fn ink(c: u32) -> Col {
+    Col { r: ((c >> 16) & 255).to_f32() / 255.0, g: ((c >> 8) & 255).to_f32() / 255.0, b: (c & 255).to_f32() / 255.0, a: 1.0 }
+}
+pub fn lit(c: u32, k: f32) -> V3 {
+    let h = hex(c)
+    v3(h.r * k, h.g * k, h.b * k)
+}

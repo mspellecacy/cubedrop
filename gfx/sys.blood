@@ -1,0 +1,91 @@
+namespace gfx
+
+/// The slice of SDL2 the game uses. Pointers SDL owns travel as `u64`.
+pub extern service Sdl {
+    fn init(flags: u32) -> i32 = "SDL_Init";
+    fn quit() = "SDL_Quit";
+    fn attr(a: i32, v: i32) -> i32 = "SDL_GL_SetAttribute";
+    fn window(title: std.ffi.CStr, x: i32, y: i32, w: i32, h: i32, flags: u32) -> u64 = "SDL_CreateWindow";
+    fn context(w: u64) -> u64 = "SDL_GL_CreateContext";
+    fn vsync(n: i32) -> i32 = "SDL_GL_SetSwapInterval";
+    fn swap(w: u64) = "SDL_GL_SwapWindow";
+    fn drawable(w: u64, mut x: i32, mut y: i32) = "SDL_GL_GetDrawableSize";
+    fn size(w: u64, mut x: i32, mut y: i32) = "SDL_GetWindowSize";
+    fn fullscreen(w: u64, flags: u32) -> i32 = "SDL_SetWindowFullscreen";
+    fn poll(@ptr mut e: [u32]) -> i32 = "SDL_PollEvent";
+    fn ticks() -> u64 = "SDL_GetPerformanceCounter";
+    fn tick_rate() -> u64 = "SDL_GetPerformanceFrequency";
+    fn delay(ms: u32) = "SDL_Delay";
+    fn open_audio(dev: u64, capture: i32, @ptr want: [u32], have: u64, allow: i32) -> u32 = "SDL_OpenAudioDevice";
+    fn pause_audio(dev: u32, on: i32) = "SDL_PauseAudioDevice";
+    fn queued(dev: u32) -> u32 = "SDL_GetQueuedAudioSize";
+    fn pad(index: i32) -> u64 = "SDL_GameControllerOpen";
+    fn cursor(on: i32) -> i32 = "SDL_ShowCursor";
+    /// Without this an input method may keep keys to itself.
+    fn no_typing() = "SDL_StopTextInput";
+    fn queue(dev: u32, @ptr data: [f32], bytes: u32) -> i32 = "SDL_QueueAudio";
+}
+
+/// The slice of OpenGL 3.3 core the renderer uses.
+pub extern service Gl {
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport";
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor";
+    fn clear(m: u32) = "glClear";
+    fn enable(k: u32) = "glEnable";
+    fn disable(k: u32) = "glDisable";
+    fn blend(a: u32, b: u32) = "glBlendFunc";
+    fn blend_apart(a: u32, b: u32, c: u32, d: u32) = "glBlendFuncSeparate";
+    fn mipmap(k: u32) = "glGenerateMipmap";
+    fn depth_mask(on: u8) = "glDepthMask";
+    fn cull(face: u32) = "glCullFace";
+    fn create_shader(k: u32) -> u32 = "glCreateShader";
+    fn shader_source(s: u32, n: i32, @ptr src: [u64], len: u64) = "glShaderSource";
+    fn compile(s: u32) = "glCompileShader";
+    fn shader_iv(s: u32, k: u32, mut v: i32) = "glGetShaderiv";
+    fn shader_log(s: u32, max: i32, mut n: i32, @ptr mut out: [u8]) = "glGetShaderInfoLog";
+    fn create_program() -> u32 = "glCreateProgram";
+    fn attach(p: u32, s: u32) = "glAttachShader";
+    fn link(p: u32) = "glLinkProgram";
+    fn program_iv(p: u32, k: u32, mut v: i32) = "glGetProgramiv";
+    fn use_program(p: u32) = "glUseProgram";
+    fn uniform(p: u32, name: std.ffi.CStr) -> i32 = "glGetUniformLocation";
+    fn set_i(l: i32, v: i32) = "glUniform1i";
+    fn set_1(l: i32, a: f32) = "glUniform1f";
+    fn set_2(l: i32, a: f32, b: f32) = "glUniform2f";
+    fn set_3(l: i32, a: f32, b: f32, c: f32) = "glUniform3f";
+    fn set_4(l: i32, a: f32, b: f32, c: f32, d: f32) = "glUniform4f";
+    fn set_v4(l: i32, n: i32, @ptr v: [f32]) = "glUniform4fv";
+    fn set_m4(l: i32, n: i32, transpose: u8, @ptr m: [f32]) = "glUniformMatrix4fv";
+    fn gen_vao(n: i32, mut v: u32) = "glGenVertexArrays";
+    fn bind_vao(v: u32) = "glBindVertexArray";
+    fn gen_buf(n: i32, mut v: u32) = "glGenBuffers";
+    fn bind_buf(k: u32, v: u32) = "glBindBuffer";
+    fn data_f(k: u32, bytes: i64, @ptr d: [f32], usage: u32) = "glBufferData";
+    fn data_u(k: u32, bytes: i64, @ptr d: [u32], usage: u32) = "glBufferData";
+    fn attrib(i: u32, n: i32, t: u32, norm: u8, stride: i32, offset: u64) = "glVertexAttribPointer";
+    fn attrib_on(i: u32) = "glEnableVertexAttribArray";
+    fn attrib_div(i: u32, n: u32) = "glVertexAttribDivisor";
+    fn draw_instanced(mode: u32, n: i32, t: u32, offset: u64, count: i32) = "glDrawElementsInstanced";
+    fn draw_arrays(mode: u32, first: i32, n: i32) = "glDrawArrays";
+    fn gen_tex(n: i32, mut v: u32) = "glGenTextures";
+    fn del_tex(n: i32, v: u32) = "glDeleteTextures";
+    fn bind_tex(k: u32, v: u32) = "glBindTexture";
+    fn active_tex(k: u32) = "glActiveTexture";
+    fn tex_param(k: u32, p: u32, v: i32) = "glTexParameteri";
+    fn tex_empty(k: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, f: u32, t: u32, @ptr px: Option<[u8]>) = "glTexImage2D";
+    fn tex_image(k: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, f: u32, t: u32, @ptr px: [u8]) = "glTexImage2D";
+    fn pixel_store(k: u32, v: i32) = "glPixelStorei";
+    fn gen_fbo(n: i32, mut v: u32) = "glGenFramebuffers";
+    fn bind_fbo(k: u32, v: u32) = "glBindFramebuffer";
+    fn fbo_tex(k: u32, a: u32, tt: u32, t: u32, level: i32) = "glFramebufferTexture2D";
+    fn fbo_status(k: u32) -> u32 = "glCheckFramebufferStatus";
+    fn gen_rb(n: i32, mut v: u32) = "glGenRenderbuffers";
+    fn bind_rb(k: u32, v: u32) = "glBindRenderbuffer";
+    fn rb_storage(k: u32, samples: i32, f: u32, w: i32, h: i32) = "glRenderbufferStorageMultisample";
+    fn fbo_rb(k: u32, a: u32, rk: u32, rb: u32) = "glFramebufferRenderbuffer";
+    fn blit(ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, mask: u32, filter: u32) = "glBlitFramebuffer";
+    fn draw_buffer(b: u32) = "glDrawBuffer";
+    fn read_buffer(b: u32) = "glReadBuffer";
+    fn read_pixels(x: i32, y: i32, w: i32, h: i32, f: u32, t: u32, @ptr mut px: [u8]) = "glReadPixels";
+    fn error() -> u32 = "glGetError";
+}

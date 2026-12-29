@@ -1,0 +1,47 @@
+/// Rides the bot from an empty lot to the railway and prints how it went.
+/// Build it with `blood build balance.main -o balance`.
+namespace balance
+
+fn career(seed: u64, think: f32, botch: i32) -> str {
+    let s = core.Save.new()
+    let out: str = ""
+    let minutes: f32 = 0.0
+    while !core.finished(s) && s.rides < 45 {
+        let r = core.set_out(s, seed * 1000 + s.rides.to_u64(), 0)
+        let h = core.Hand.new(0.14, think)
+        h.botch = botch
+        let links: [i32; 8] = [0; 8]
+        while r.stage != .Over && r.time < 1800.0 {
+            r.step(0.0166667, h.keys(r, 0.0166667))
+            for e in r.events { if e is .Clear { chain, .. } { links[std.num.min(chain, 7).to_u64()] += 1 } }
+            r.events.clear()
+        }
+        minutes += r.time / 60.0
+        let built = core.bank(mut s, r)
+        // Spend on the cheapest thing going.
+        loop (n: i32 = 0) {
+            let best: Option<u8> = .None
+            for i in 0..7u8 {
+                if core.open_for(s, i) && s.levels[i.to_u64()] < core.TOP_LEVEL {
+                    let cheaper = if best is .Some(b) { core.price(s, i) < core.price(s, b) } else { true }
+                    if cheaper { best = .Some(i) }
+                }
+            }
+            let .Some(b) = best else { break }
+            if !core.buy(mut s, b) { break }
+            continue(n + 1)
+        }
+        if built { out.push("  rank ${s.rank} after ${s.rides} rides, ${minutes.to_i32()} min; last went ${r.dist.to_i32()} yd in ${r.time.to_i32()} s, ${r.gold} gold, ${r.beaten} foes, ${r.popped} crates, chains ${links[1]}/${links[2]}/${links[3]}/${links[4]}/${links[5]}/${links[6]}/${links[7]}, ${r.blasts} big, ${r.veins} groups\n") } else { if s.rides % 5 == 0 { out.push("    (${s.rides}: ${r.dist.to_i32()} yd, ${r.time.to_i32()} s, ${r.gold} gold)\n") } }
+    }
+    "seed $seed: ${s.rides} rides, ${minutes.to_i32()} minutes, best ${s.best} yd, rank ${s.rank}\n$out"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        for p in [(2.4f32, 3i32), (1.3f32, 5i32), (0.6f32, 0i32)] {
+            std.sys.Stdio.eprintln("thinks for ${p.0} s a piece, botches one in ${p.1}")
+            for seed in 1..2u64 { std.sys.Stdio.eprintln(career(seed, p.0, p.1)) }
+        }
+    }
+    0
+}

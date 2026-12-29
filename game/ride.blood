@@ -1,0 +1,829 @@
+/// The trail and the well, side by side.
+namespace game
+
+const PAPER: u32 = 0xF8ECD0
+const AMBER: u32 = 0xFFC848
+const BAD: u32 = 0xFF6048
+
+fn App.hero_x(a: App) -> f32 { -8.6 + a.lead_seen * 0.066 }
+fn foe_gap(id: u8) -> f32 { if id >= core.FIRST_BOSS && id < core.BOULDER { 3.9 } else { 3.0 } }
+
+pub fn App.set_out(mut a: App, trail: u8) {
+    let seed = a.rng.next()
+    a.run = core.set_out(a.save, seed, trail)
+    a.owed = 0.0
+    a.lead_seen = a.run.lead
+    a.scroll = -a.hero_x()
+    a.bounds = []
+    a.hp_seen = 1.0
+    a.foe_x = 20.0
+    a.paused = false
+    a.hero_hold = 0.0
+    let k = look(0)
+    a.mood = k.mood
+    a.top = gfx.hex(k.top)
+    a.low = gfx.hex(k.low)
+    a.go(.Ride)
+}
+
+fn App.play_ride(mut a: App, mut g: gfx.Gfx) {
+    if a.lesson {
+        if a.hands.k.confirm && a.curtain <= 0.0 { a.lesson = false; a.save.taught = true; a.dirty = true }
+        a.hands.acts.clear()
+    } else {
+        if (a.hands.pause || a.hands.escape) && a.run.stage != .Over && !a.run.choosing() { a.paused = !a.paused; a.hands.pause = false; a.mix.play(audio.BLIP, 0.8, 0.8, 0.5) } else {
+            if a.paused && a.hands.up { a.paused = false; a.run.give_up() }
+        }
+        if a.hands.pick > 0 && a.run.choosing() && a.hands.pick <= a.run.offers.len().to_i32() && a.run.settled > 0.5 {
+            a.run.cursor = (a.hands.pick - 1).to_u64()
+            a.hands.acts.push(.Confirm)
+        }
+    }
+    if !a.paused && !a.lesson && a.curtain < 0.6 {
+        // A held breath after a big hit.
+        a.stop = std.f32.max(a.stop - a.dt, 0.0)
+        // Most frames on a fast screen have no tick, so the ride keeps presses until one comes.
+        for act in std.mem.take(mut a.hands.acts) { a.run.press(act) }
+        let held = core.Keys { left: a.hands.k.left, right: a.hands.k.right, down: a.hands.k.down }
+        if a.stop <= 0.0 { a.owed += a.dt }
+        let tick: f32 = 1.0 / 60.0
+        while a.owed >= tick {
+            a.owed -= tick
+            a.run.step(tick, held)
+            let list = std.mem.take(mut a.run.events)
+            for e in list { a.react(e) }
+        }
+        a.move_bits()
+        a.move_shots()
+    }
+    a.stage_ride(mut g)
+    if a.run.stage == .Over && a.run.timer <= 0.0 && !a.moving { a.come_home() }
+}
+
+fn App.come_home(mut a: App) {
+    let before = a.save.done.clone()
+    let after = core.progress(a.save, a.run)
+    let rank = a.save.rank
+    let best = a.run.dist.to_i32() > a.save.best
+    let built = core.bank(mut a.save, a.run)
+    a.home = .Some(Homecoming { dist: a.run.dist.to_i32(), gold: a.run.gold, beaten: a.run.beaten, rows: a.run.popped, built, before, after, rank: rank + 1, best })
+    a.dirty = true
+    a.go(.Town)
+}
+
+// ---------------------------------------------------------------- reacting
+
+fn cell_at(x: f32, y: f32) -> gfx.V3 { gfx.v3(x - 4.5, y - 9.7, 0.0) }
+
+fn App.foe_mid(a: App) -> gfx.V3 { gfx.v3(a.foe_x, if a.run.foe.id == 3 { 2.6 } else { 1.4 }, 0.3) }
+
+fn App.react(mut a: App, e: core.Event) {
+    match e {
+        .Move => a.mix.play(audio.TICK, 1.0, 0.6, 0.7)
+        .Turn => a.mix.play(audio.TURN, 1.0, 0.7, 0.7)
+        .Packed { id } => {
+            let what = core.item(id)
+            a.say(what.name)
+            a.under = what.text
+            a.mix.play(audio.LATCH, 1.4, 0.9, 0.7)
+            a.mix.play(audio.COIN, 1.3, 0.7, 0.7)
+            a.burst(gfx.v3(8.05, -6.4, 0.5), 14, 5.0, gfx.hex(0xFFE090), 1.4, 2, true)
+        }
+        .Used { id } => {
+            a.pop(gfx.v3(a.hero_x(), 3.8, 0.0), false, core.item(id).name, 0xFFE8A0, 4.0)
+            a.mix.play(audio.CARD, 0.9, 1.0, 0.6)
+            let hero = gfx.v3(a.hero_x(), 1.5, 0.4)
+            match id {
+                core.COFFEE => { a.mix.play(audio.STEAM, 1.3, 0.7, 0.3); a.burst(hero, 12, 2.4, gfx.hex(0xF4F0F0), 1.0, 1, false) }
+                core.LASSO => { a.mix.play(audio.CLANG, 0.7, 0.8, 0.5); a.burst(a.foe_mid(), 14, 4.0, gfx.hex(0xE8C078), 1.0, 0, false) }
+                core.GATLING => {
+                    a.shake = std.f32.max(a.shake, 0.8)
+                    a.hero_pose = FIRE
+                    a.hero_hold = 0.6
+                    for i in 0..5i32 { a.mix.play(audio.GUN, 1.0 + i.to_f32() * 0.12, 0.7, 0.35); a.burst(a.foe_mid(), 5, 7.0, gfx.hex(0xFFC060), 1.0, 2, false) }
+                }
+                core.IRON => a.mix.play(audio.STEAM, 1.0, 0.9, 0.7)
+                core.TNT => { a.boom_sound(); a.shake = 1.0 }
+                _ => {}
+            }
+        }
+        .Refused { id } => { a.mix.play(audio.BLIP, 0.5, 0.9, 0.7); a.pop(gfx.v3(a.hero_x(), 3.6, 0.0), false, if id == core.GATLING { "NOTHING IN RANGE" } else { "NOTHING TO USE IT ON" }, PAPER, 3.0) }
+        .Full => { a.mix.play(audio.COIN, 1.0, 0.8, 0.7); a.pop(gfx.v3(4.0, -3.0, 1.0), true, "BAG FULL +5 GOLD", AMBER, 3.0) }
+        .Drop { x, y, rows } => {
+            a.drop_y = std.f32.min(rows.to_f32() * 0.05, 0.55)
+            a.shake = std.f32.max(a.shake, 0.12 + rows.to_f32() * 0.012)
+            a.burst(cell_at(x.to_f32(), y.to_f32() - 0.5), 4, 5.0, gfx.hex(0xD0B088), 0.9, 1, true)
+        }
+        .Lock { .. } => a.mix.play(audio.THUD, 1.0, 0.65, 0.7)
+        .Burst { x, y, cell } => {
+            let c = gfx.hex(cargo_colour(cell))
+            a.burst(cell_at(x.to_f32(), y.to_f32()), 3, 13.0, c, 1.9, 0, true)
+            a.burst(cell_at(x.to_f32(), y.to_f32()), 1, 5.0, c, 2.6, 2, true)
+        }
+        .Clear { n, chain, x, y } => {
+            a.from = cell_at(x.to_f32(), y.to_f32())
+            // Every link rings higher and hits harder.
+            let up = std.f32.min(chain.to_f32() - 1.0, 9.0)
+            a.mix.play(audio.CLEAR, std.f32.exp2(up * 2.0 / 12.0), 0.9, 0.7)
+            if chain > 1 { a.mix.play(audio.COIN, std.f32.exp2((up * 2.0 - 5.0) / 12.0), 0.9, 0.7) }
+            a.shake = std.f32.max(a.shake, std.f32.min(0.28 + n.to_f32() * 0.012 + up * 0.08, 1.0))
+            if chain > 1 {
+                let word: str = match chain { 2 => "CHAIN x2", 3 => "HAT TRICK x3", 4 => "STAMPEDE x4", 5 => "PANDEMONIUM x5", 6 => "HOLY SMOKE x6", _ => "TALL TALE x$chain" }
+                let c: u32 = match chain { 2 => PAPER, 3 => AMBER, 4 => 0xFF9040, 5 => 0xFF6048, _ => 0xFF80E0 }
+                a.pops.retain { p => !p.well || p.k < 3.0 }
+                a.pop(gfx.v3(0.0, std.f32.clamp(a.from.y + 5.0, -1.0, 7.5), 1.0), true, word, c, std.f32.min(3.0 + up * 0.5, 5.0))
+                a.flash = std.f32.min(0.15 + up * 0.10, 0.7)
+                a.flash_c = c
+            }
+            if n >= core.BIG {
+                a.boom_sound()
+                a.stop = 0.05
+                a.pop(gfx.v3(0.0, std.f32.clamp(a.from.y + 3.0, -3.0, 5.5), 1.0), true, "$n CRATES!", 0xFFFFFF, 4.0)
+            }
+        }
+        .Vein { cargo, n, x, y } => {
+            let p = cell_at(x.to_f32(), y.to_f32())
+            a.pop(gfx.add(p, gfx.v3(0.0, 0.4, 1.0)), true, "$n", gfx.tone(cargo_colour(cargo), 1.5), std.f32.min(2.5 + n.to_f32() * 0.15, 4.5))
+            a.burst(p, 6, 12.0, gfx.hex(cargo_colour(cargo)), 3.4, 2, true)
+        }
+        .Rocket { x, y } => {
+            a.booms.push(Boom { p: cell_at(x.to_f32(), y.to_f32()), rocket: true, t: 0.0 })
+            a.mix.play(audio.RICOCHET, 0.7, 1.0, 0.7)
+            a.mix.play(audio.BOOM, 1.4, 0.7, 0.7)
+            a.shake = std.f32.max(a.shake, 0.7)
+        }
+        .Rain { n } => a.mix.play(audio.RATTLE, 0.7, std.f32.min(0.2 + n.to_f32() * 0.03, 0.6), 0.7)
+        .Thump { far } => {
+            a.mix.play(audio.THUD, 0.8, std.f32.min(0.3 + far, 0.8), 0.7)
+            a.shake = std.f32.max(a.shake, 0.10 + far * 0.4)
+        }
+        .Noon => {
+            a.say("HIGH NOON")
+            a.mix.play(audio.FANFARE, 1.2, 1.0, 0.5)
+            a.flash = 1.0
+            a.flash_c = 0xFFE080
+            a.stop = 0.15
+            a.shake = 0.8
+        }
+        .Spend { cargo, n } => {
+            for i in 0..std.num.min(n, 7) {
+                let x = (a.rnd() - 0.5) * 4.0
+                let y = (a.rnd() - 0.5) * 3.0
+                a.flights.push(Flight { from: gfx.add(a.from, gfx.v3(x, y, 0.0)), cargo, t: i.to_f32() * -0.12, bend: a.rnd() - 0.3 })
+            }
+            let hero = gfx.v3(a.hero_x(), 3.1, 0.0)
+            match cargo {
+                4 => { a.pop(hero, false, "+${n * 2} SHIELD", 0xD0B0FF, 3.0); a.mix.play(audio.CLANG, 1.3, 0.5, 0.3) }
+                5 => { a.pop(hero, false, "+${(n + 1) / 2} GOLD", AMBER, 3.0); a.mix.play(audio.COIN, 1.0, 0.7, 0.3) }
+                6 => { a.pop(hero, false, "GIDDY UP", 0xB0F078, 3.0); a.burst(gfx.v3(a.hero_x() - 0.8, 0.2, -0.3), 4, 1.8, a.dirt(), 0.6, 1, false) }
+                _ => {}
+            }
+        }
+        .Hit { n, cargo, weak } => {
+            let to = a.foe_mid()
+            if cargo == core.KEY {
+                a.mix.play(audio.LATCH, 1.0, 0.9, 0.4)
+                a.foe_flash = 1.0
+                a.pop(gfx.v3(std.f32.min(a.foe_x, 1.9), 1.3, 0.0), false, "CLICK", 0x80F0F0, 3.0)
+            } else {
+                let wait = a.shots.len().to_f32() * 0.09
+                a.shots.push(Shot { cargo, n, weak, t: 0.0, wait, to })
+            }
+        }
+        .Meet { id } => {
+            let boss = id >= core.FIRST_BOSS && id < core.BOULDER
+            if boss {
+                a.say(core.kind(id).name)
+                a.shake = 0.6
+                a.mix.play(audio.CAVE, 1.2, 0.6, 0.4)
+            } else { if id < core.FOES { a.mix.play(if id == 1 { audio.RATTLE } else { audio.BLIP }, 0.6, 0.8, 0.5) } }
+        }
+        .Warn => a.mix.play(audio.RATTLE, if a.run.foe.id == 1 { 1.0 } else { 1.5 }, 0.55, 0.5)
+        .Strike { trick, blocked } => {
+            a.foe_act = 0.34
+            let p = gfx.v3(a.hero_x(), 3.2, 0.0)
+            if blocked {
+                a.pop(p, false, "BLOCKED", 0xD0B0FF, 4.0)
+                a.mix.play(audio.CLANG, 1.0, 1.0, 0.3)
+                a.burst(gfx.v3(a.hero_x() + 0.7, 1.5, 0.3), 12, 5.0, gfx.hex(0xC0A0FF), 0.7, 2, false)
+            } else {
+                a.hero_hurt = 1.0
+                a.shake = std.f32.max(a.shake, 0.65)
+                a.pop(p, false, core.trick_name(trick), BAD, 4.0)
+                a.mix.play(audio.OUCH, 1.0, 1.0, 0.3)
+                a.burst(gfx.v3(a.hero_x(), 1.4, 0.3), 12, 5.0, gfx.hex(0xFFD0A0), 1.0, 0, false)
+                a.burst(gfx.v3(a.hero_x() + 0.4, 0.2, 0.3), 9, 3.0, a.dirt(), 1.7, 1, false)
+                if trick == .Rob { a.burst(gfx.v3(a.hero_x(), 1.4, 0.3), 9, 6.0, gfx.hex(0xFFFFFF), 0.8, 3, false) }
+                if trick == .Buck || trick == .Rocks { a.mix.play(audio.CAVE, 1.6, 0.5, 0.7) }
+            }
+            let who = a.run.foe.id
+            if who == 2 || who == 5 || who == 6 || who == 10 { a.mix.play(audio.GUN, 0.85, 0.7, 0.6); a.burst(gfx.v3(a.foe_x - 1.6, 1.6, 0.3), 6, 3.0, gfx.hex(0xFFC060), 1.0, 2, false) }
+        }
+        .Keg { x, y } => {
+            let p = cell_at(x.to_f32(), y.to_f32())
+            a.booms.push(Boom { p, rocket: false, t: 0.0 })
+            a.boom_sound()
+            a.shake = std.f32.max(a.shake, 0.8)
+            a.burst(p, 16, 18.0, gfx.hex(0xFF8030), 4.0, 2, true)
+            a.burst(p, 7, 6.0, gfx.hex(0x9C8C88), 1.6, 1, true)
+        }
+        .CaveIn => {
+            a.mix.play(audio.CAVE, 1.0, 1.0, 0.6)
+            a.shake = 1.1
+            a.flash = 0.8
+            a.flash_c = 0xB06040
+            a.hero_hurt = 1.0
+            a.say("CAVE-IN")
+        }
+        .Beat { id, pay } => {
+            a.corpses.push(Corpse { id, x: a.foe_x, t: -0.16 })
+            a.hp_seen = 1.0
+            a.foe_flash = 0.0
+            let boss = id >= core.FIRST_BOSS && id < core.BOULDER
+            a.pop(gfx.v3(a.foe_x, 3.4, 0.0), false, "+$pay GOLD", AMBER, 3.0)
+            a.burst(gfx.v3(a.foe_x, 1.2, 0.3), std.num.min(4 + pay, 26), 5.5, gfx.hex(0xFFFFFF), 0.8, 3, false)
+            a.burst(gfx.v3(a.foe_x, 0.8, 0.3), 12, 3.4, a.dirt(), 2.0, 1, false)
+            a.mix.play(audio.COIN, 0.9, 0.8, 0.5)
+            if boss { a.mix.play(audio.FANFARE, 1.0, 1.0, 0.5); a.shake = 1.0; a.flash = 1.0; a.flash_c = 0xFFF0C0; a.stop = 0.22 }
+        }
+        .Opened => {
+            a.corpses.push(Corpse { id: core.STRONGBOX, x: a.foe_x, t: -0.3 })
+            a.hp_seen = 1.0
+            a.burst(gfx.v3(a.foe_x, 1.2, 0.3), 18, 6.0, gfx.hex(0xFFFFFF), 0.8, 3, false)
+            a.burst(gfx.v3(a.foe_x, 1.4, 0.3), 14, 4.0, gfx.hex(0xFFD060), 1.4, 2, false)
+            a.mix.play(audio.FANFARE, 1.5, 0.8, 0.5)
+        }
+        .Missed => { a.corpses.push(Corpse { id: core.STRONGBOX, x: a.foe_x, t: 0.0 }); a.hp_seen = 1.0; a.pop(gfx.v3(a.foe_x, 2.8, 0.0), false, "LEFT BEHIND", PAPER, 3.0) }
+        .Zone { zone } => {
+            a.bounds.push(a.scroll + 13.0)
+            a.say(core.zone_name(zone))
+        }
+        .Offer => a.mix.play(audio.CARD, 0.8, 1.0, 0.5)
+        .Nudge => a.mix.play(audio.BLIP, 1.0, 0.8, 0.5)
+        .Picked { id } => { a.mix.play(audio.LATCH, 1.2, 0.9, 0.5); a.say(core.perk(id).name) }
+        .Lost => { a.mix.play(audio.LOSE, 1.0, 1.0, 0.4); a.shake = 1.0; a.say("RUN OUT OF TOWN") }
+    }
+}
+
+fn App.dirt(a: App) -> gfx.Col { gfx.hex(gfx.tone(look(a.zone_at(a.scroll)).path, 1.15)) }
+fn App.boom_sound(mut a: App) { let r = 0.9 + a.rnd() * 0.25; a.mix.play(audio.BOOM, r, 1.0, 0.45) }
+
+/// Moves bullets and dynamite along, and lands them.
+fn App.move_shots(mut a: App) {
+    let landed: Vec<Shot> = []
+    let from = gfx.v3(a.hero_x() + 1.3, 1.45, 0.3)
+    let fired: Vec<u8> = []
+    for s in mut a.shots {
+        let was = s.t
+        s.t += a.dt
+        if was <= s.wait && s.t > s.wait { fired.push(s.cargo) }
+        let long: f32 = if s.cargo == core.LEAD { 0.06 } else { 0.30 }
+        if was < s.wait + long && s.t >= s.wait + long { landed.push(s) }
+    }
+    for c in fired {
+        if c == core.LEAD {
+            a.hero_pose = FIRE
+            a.hero_hold = 0.16
+            a.muzzle = 1.0
+            let r = 0.92 + a.rnd() * 0.2
+            a.mix.play(audio.GUN, r, 0.9, 0.35)
+            a.burst(from, 5, 2.0, gfx.hex(0xE0D8D0), 0.9, 1, false)
+            a.burst(gfx.add(from, gfx.v3(-0.6, 0.2, 0.0)), 1, 3.0, gfx.hex(0xE8B048), 0.8, 0, false)
+        } else {
+            a.hero_pose = THROW
+            a.hero_hold = 0.22
+            a.mix.play(audio.CARD, 1.2, 0.7, 0.35)
+        }
+    }
+    for s in landed {
+        a.foe_flash = 1.0
+        a.pop(gfx.v3(std.f32.min(s.to.x + 0.5, 1.9), s.to.y + 0.2, 0.0), false, if s.weak { "${s.n}!" } else { "${s.n}" }, if s.weak { AMBER } else { 0xFFFFFF }, if s.weak { 5.0 } else { 4.0 })
+        if s.cargo == core.LEAD {
+            a.burst(s.to, 8, 6.0, gfx.hex(0xFFC060), 0.8, 2, false)
+            a.burst(s.to, 4, 4.0, gfx.hex(0xFFE0B0), 0.8, 0, false)
+            a.shake = std.f32.max(a.shake, 0.28)
+        } else {
+            a.boom_sound()
+            a.blast = 1.0
+            a.blast_at = s.to
+            a.shake = std.f32.max(a.shake, 0.7)
+            a.burst(s.to, 20, 9.0, gfx.hex(0xFF8030), 1.7, 2, false)
+            a.burst(s.to, 9, 3.6, gfx.hex(0xA89890), 1.1, 1, false)
+            a.burst(s.to, 10, 8.0, gfx.hex(0x6C4C3C), 1.2, 0, false)
+        }
+    }
+    a.shots.retain { s => s.t < s.wait + 0.34 }
+}
+
+// ---------------------------------------------------------------- the trail
+
+fn App.stage_ride(mut a: App, mut g: gfx.Gfx) {
+    let r = a.run.dist
+    a.heat_seen += (a.run.heat - a.heat_seen) * gfx.unit(a.dt * 6.0)
+    a.lead_seen += (a.run.lead - a.lead_seen) * gfx.unit(a.dt * 5.0)
+    a.scroll = r * STRIDE - a.hero_x()
+    let zone = a.run.zone
+    let k = look(zone)
+    a.weather(k.mood, k.top, k.low)
+    let boss = a.run.foe.id >= core.FIRST_BOSS && a.run.foe.id < core.BOULDER && a.run.near()
+    a.mix.song = audio.TRAIL + zone % core.ZONES
+    a.mix.tense = boss || a.run.noon > 0.0 || a.run.lead < 22.0
+    a.seat(mut g, 0.0, 2.55, 24.0)
+    a.draw_land(mut g)
+    a.draw_actors(mut g)
+    a.draw_storm(mut g)
+    a.draw_well(mut g)
+    a.draw_bits(mut g)
+    a.draw_hud(mut g)
+    a.draw_pops(mut g)
+    a.draw_flights(mut g)
+    g.danger = gfx.unit(1.0 - a.run.lead / 30.0) * (0.75 + 0.25 * gfx.sin(a.t * 7.0))
+    if a.banner_t > 0.0 {
+        let on = gfx.unit(a.banner_t * 2.5) * gfx.unit((2.6 - a.banner_t) * 6.0)
+        let x = g.uw * 0.30
+        g.rect(0.0, 296.0, g.uw * 0.60, 84.0, gfx.fade(gfx.ink(0x180C14), on * 0.62))
+        let small = !a.under.is_empty()
+        g.bold_mid(x + (1.0 - gfx.ease((2.6 - a.banner_t) * 3.0)) * 160.0, if small { 304.0 } else { 318.0 }, if small { 4.5 } else { 6.0 }, a.banner, gfx.fade(gfx.ink(PAPER), on))
+        if small { g.bold_mid(x, 349.0, 2.5, a.under, gfx.fade(gfx.ink(AMBER), on)) }
+    }
+    if a.run.choosing() { a.draw_offer(mut g) }
+    if a.paused { a.draw_pause(mut g) }
+    if a.lesson { a.draw_lesson(mut g) }
+}
+
+fn App.draw_actors(mut a: App, mut g: gfx.Gfx) {
+    let r: view core.Run = a.run
+    let hx = a.hero_x()
+    let walking = !r.facing() && r.stage != .Over && !r.choosing()
+    let pose = if a.hero_hold > 0.0 { a.hero_pose } else {
+        if r.stage == .Over { FALLEN } else {
+            if walking { (std.f32.floor(r.dist * STRIDE * 2.5).to_i64() % 6).to_u64() } else { if r.foe.id == core.STRONGBOX { 6 + (a.t * 2.0).to_u64() % 2 } else { AIM } }
+        }
+    }
+    let kick = a.hero_hurt * a.hero_hurt
+    let o = gfx.Pose { p: gfx.v3(hx - kick * 0.5, 1.56, 0.0) }
+    o.q = gfx.turn(gfx.v3(0.0, 0.0, 1.0), kick * 0.35)
+    o.tint = gfx.Col { r: 1.0, g: 1.0 - kick * 0.6, b: 1.0 - kick * 0.6, a: 0.0 }
+    if r.stage == .Over {
+        let t = gfx.unit((1.4 - r.timer) * 1.6)
+        o.p = gfx.v3(hx - t * 3.4, 1.4 + gfx.sin(t * 3.1) * 1.6 - t * 0.6, 0.0)
+        o.q = gfx.turn(gfx.v3(0.0, 0.0, 1.0), t * 4.4)
+    }
+    g.set.put(a.art.hero[pose], o)
+    if r.shield > 0 {
+        let c = gfx.fade(gfx.hex(0x9060FF), 0.30 + std.f32.min(r.shield.to_f32() * 0.010, 0.25) + 0.04 * gfx.sin(a.t * 4.0))
+        g.set.glow(gfx.v3(hx, 1.6, -0.5), 5.4, gfx.fade(c, 1.0))
+    }
+    if r.zone % core.ZONES == 2 { g.set.lamp(gfx.v3(hx + 0.4, 1.8, 1.4), 7.0, gfx.lit(0xFFC080, 1.5)) }
+    if a.muzzle > 0.0 {
+        let p = gfx.v3(hx + 1.6, 1.62, 0.4)
+        g.set.glow(p, 2.6 * a.muzzle, gfx.fade(gfx.hex(0xFFD080), 2.4))
+        g.set.lamp(p, 8.0, gfx.lit(0xFFC070, 5.0 * a.muzzle))
+    }
+    if a.blast > 0.0 {
+        g.set.glow(a.blast_at, 7.0 * (1.3 - a.blast * 0.6), gfx.fade(gfx.hex(0xFF9040), a.blast * a.blast * 2.6))
+        g.set.lamp(gfx.add(a.blast_at, gfx.v3(0.0, 0.5, 1.2)), 13.0, gfx.lit(0xFF8840, 9.0 * a.blast))
+    }
+    // Shots in the air.
+    for s in a.shots {
+        let u = s.t - s.wait
+        if u < 0.0 { continue }
+        let from = gfx.v3(hx + 1.3, 1.5, 0.3)
+        if s.cargo == core.LEAD {
+            if u < 0.10 { for i in 0..7i32 { g.set.glow(gfx.mix3(from, s.to, i.to_f32() / 6.0), 0.55, gfx.fade(gfx.hex(0xFFE0A0), 1.4 * (1.0 - u * 10.0))) } }
+        } else {
+            let k = gfx.unit(u / 0.30)
+            if k < 1.0 {
+                let p = gfx.add(gfx.mix3(from, s.to, k), gfx.v3(0.0, gfx.sin(k * 3.14) * 1.7, 0.2))
+                g.set.put(a.art.stick, gfx.Pose { p, sx: 1.2, sy: 1.2, q: gfx.turn(gfx.v3(0.0, 0.0, 1.0), k * -11.0) })
+                g.set.glow(p, 1.2, gfx.fade(gfx.hex(0xFFA040), 0.9))
+            }
+        }
+    }
+    // Whoever is next.
+    let f = r.foe
+    let want = hx + foe_gap(f.id) + f.away * STRIDE
+    a.foe_x = want
+    let x = want
+    a.hp_seen += (std.f32.max(f.hp.to_f32(), 0.0) / f.max.to_f32() - a.hp_seen) * gfx.unit(a.dt * 7.0)
+    if x < 13.0 && r.stage != .Over {
+        let boss = f.id >= core.FIRST_BOSS && f.id < core.BOULDER
+        let frame: u64 = if a.foe_act > 0.0 { 3 } else { if r.facing() && f.fuse < 1.0 && f.id < core.BOULDER { 2 } else { (a.t * 2.4).to_u64() % 2 } }
+        let lunge = gfx.sin(gfx.unit(a.foe_act / 0.34) * 3.14) * 1.3
+        let s = a.art.foes[f.id.to_u64() * 4 + frame]
+        let lift: f32 = match f.id { 3 => 1.5 + gfx.sin(a.t * 3.0) * 0.18, 7 => 0.35 + gfx.sin(a.t * 2.0) * 0.18, _ => 0.0 }
+        let shiver = if frame == 2 { gfx.sin(a.t * 60.0) * 0.04 } else { 0.0 }
+        let o = gfx.Pose { p: gfx.v3(x - lunge + a.foe_flash * 0.18 + shiver, s.h * 0.5 / gfx.DENSITY + lift, 0.0), sx: if f.id >= core.BOULDER { 1.0 } else { -1.0 } }
+        o.tint.a = a.foe_flash * 0.75
+        g.set.put(s, o)
+        if f.id == 7 { g.set.glow(gfx.v3(x, 1.8, -0.2), 4.4, gfx.fade(gfx.hex(0x70C0FF), 0.35)); g.set.lamp(gfx.v3(x, 1.8, 1.0), 5.0, gfx.lit(0x70B0FF, 1.4)) }
+        if f.id == 11 { g.set.glow(gfx.v3(x + 0.4, 2.2, 0.3), 2.6, gfx.fade(gfx.hex(0xFF7030), 0.8 + 0.2 * gfx.sin(a.t * 8.0))); g.set.lamp(gfx.v3(x, 2.0, 1.2), 7.0, gfx.lit(0xFF8040, 2.2)) }
+        if f.id == core.STRONGBOX { g.set.glow(gfx.v3(x, 1.2, 0.3), 3.0, gfx.fade(gfx.hex(0xFFC040), 0.25 + 0.12 * gfx.sin(a.t * 3.0))) }
+        if a.dt > 0.0 && f.id == 11 && a.rnd() < 0.2 { a.burst(gfx.v3(x + 1.0, 4.4, 0.0), 1, 1.2, gfx.hex(0xB0A8B0), 1.8, 1, false) }
+        if boss && !r.facing() { a.shake = std.f32.max(a.shake, 0.18) }
+    }
+    for c in a.corpses {
+        let t = std.f32.max(c.t, 0.0)
+        if c.id == core.STRONGBOX {
+            let missed = c.t >= 0.0 && false
+            let cx = c.x - (if a.run.choosing() || missed { 0.0 } else { t * 3.0 })
+            g.set.stand(a.art.props[OPEN_BOX], gfx.v3(cx, 0.0, -0.4), 1.0)
+            continue
+        }
+        let s = a.art.foes[c.id.to_u64() * 4 + 3]
+        let o = gfx.Pose { p: gfx.v3(c.x + t * 7.0, s.h * 0.5 / gfx.DENSITY + t * 5.0 - t * t * 11.0, 0.0), sx: if c.id >= core.BOULDER { 1.0 } else { -1.0 }, q: gfx.turn(gfx.v3(0.0, 0.0, 1.0), t * -5.0) }
+        o.tint.a = 0.7 - t
+        if o.tint.a < 0.0 { o.tint.a = 0.0 }
+        g.set.put(s, o)
+    }
+    if a.dt > 0.0 && walking && a.rnd() < 0.16 { a.burst(gfx.v3(hx - 0.5, 0.15, 0.2), 1, 0.9, a.dirt(), 1.1, 1, false) }
+}
+
+/// The dust that is always gaining on you.
+fn App.draw_storm(a: App, mut g: gfx.Gfx) {
+    let c = a.dirt()
+    let near = gfx.unit(1.0 - a.run.lead / 75.0)
+    let edge = -11.9 + near * 1.8
+    for i in 0..90i32 {
+        let k = (a.t * (0.45 + gfx.hash(i, 3) * 0.4) + gfx.hash(i, 4)) % 1.0
+        let deep = gfx.hash(i, 5)
+        let y = gfx.hash(i, 6) * 6.4 * (0.45 + near * 0.55) * (1.0 - deep * 0.45) + k * 0.7
+        let x = edge + deep * deep * 2.6 + k * 1.2 - 0.6
+        let s = (0.5 + gfx.hash(i, 7) * 1.1) * gfx.sin(k * 3.14) * (1.25 - deep * 0.6)
+        let d = 0.80 + y * 0.045 + gfx.hash(i, 8) * 0.16
+        g.set.put(a.art.puff, gfx.Pose { p: gfx.v3(x, y, 2.0 - gfx.hash(i, 9) * 4.0), sx: s, sy: s * 0.85, hot: 0.35, tint: gfx.Col { r: c.r * d, g: c.g * d, b: c.b * d, a: 0.0 } })
+    }
+    for i in 0..5i32 { g.set.glow(gfx.v3(edge + 0.2 + gfx.sin(a.t * 0.8 + i.to_f32() * 1.7) * 0.5, 0.6 + i.to_f32() * 1.3, 2.2), 5.0, gfx.fade(c, 0.10 + near * 0.12)) }
+}
+
+// ---------------------------------------------------------------- the well
+
+fn draw_cell(mut l: gfx.Layer, art: Art, p: gfx.V3, size: f32, cell: u8, dusty: bool, white: f32) {
+    let c = if dusty { 0x8C7450 } else { cargo_colour(cell) }
+    l.block(gfx.v3(p.x, p.y, p.z - 0.45 * size), gfx.v3(size * 0.98, size * 0.98, size * 0.88), gfx.NO_TURN, gfx.CRATE, gfx.hex(gfx.tone(c, 0.9)), gfx.hex(gfx.tone(c, 0.7)))
+    let o = gfx.Pose { p: gfx.v3(p.x, p.y, p.z + 0.01), sx: size, sy: size, hot: 0.42 }
+    o.tint.a = white
+    l.put(if dusty { art.dusty } else { art.tiles[(cell & 15).to_u64()] }, o)
+    if cell & 15 == core.SUPPLY && !dusty { l.glow(gfx.v3(p.x, p.y, p.z + 0.3), size * 2.2, gfx.fade(gfx.hex(0xFFD070), 0.34)) }
+    if cell & core.GILT != 0 && !dusty { o.p.z += 0.02; l.put(art.gilt, o) }
+    if cell & (core.KEG | core.ROCKET) != 0 {
+        o.p.z += 0.03
+        l.put(if cell & core.KEG != 0 { art.keg } else { art.rocket }, o)
+        l.glow(gfx.v3(p.x, p.y, p.z + 0.3), size * 2.0, gfx.fade(gfx.hex(if cell & core.KEG != 0 { 0xFF6020 } else { 0xFFE080 }), if cell & core.KEG != 0 { 0.14 } else { 0.30 }))
+    }
+}
+
+fn draw_load(mut l: gfx.Layer, art: Art, load: core.Load, at: gfx.V3, size: f32, dim: bool) {
+    let p = core.Piece { load, rot: 0, x: 0, y: 0 }
+    let mid = match load.shape { 0 => gfx.v3(1.5, 2.0, 0.0), 1 => gfx.v3(0.5, 0.5, 0.0), _ => gfx.v3(1.0, 1.5, 0.0) }
+    for i in 0..4u64 {
+        let c = p.cell(i)
+        let q = gfx.add(at, gfx.mul(gfx.sub(gfx.v3(c.x.to_f32(), c.y.to_f32(), 0.0), mid), size))
+        draw_cell(mut l, art, q, size, load.crate(i), dim, 0.0)
+    }
+}
+
+/// How far right of the well's middle the camera sits, so the well stands at the right of the window.
+fn well_shift(g: gfx.Gfx) -> f32 { 12.3 * g.uw / g.uh - 10.2 }
+
+fn App.draw_well(a: App, mut g: gfx.Gfx) {
+    let half: f32 = 12.3 * std.f32.max(1.0, 1.0)
+    let far = half / std.f32.tan(0.15)
+    let off = well_shift(g)
+    let k = if a.save.calm { 0.0 } else { a.shake * a.shake * 0.35 }
+    let wob = gfx.v3(gfx.sin(a.t * 71.0) * k, gfx.cos(a.t * 63.0) * k, 0.0)
+    g.well.cam = gfx.Camera.look(gfx.add(gfx.v3(-off, 9.0, far), wob), gfx.v3(-off, -0.1, 0.0), 0.0, 0.30, g.uw / g.uh)
+    g.well.mid = gfx.v3(2.0, 0.0, 0.0)
+    g.well.reach = 15.0
+    let night = a.mood
+    night.sun = gfx.norm(gfx.v3(-0.42, 0.62, 0.75))
+    night.lamp = gfx.mix3(gfx.lit(0xFFE8C8, 1.35), night.lamp, 0.18)
+    night.sky = gfx.mix3(gfx.lit(0xA0A8E0, 0.40), night.sky, 0.3)
+    night.earth = gfx.lit(0x8C6050, 0.30)
+    night.fog = gfx.Col { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    g.well.mood = night
+    let r: view core.Run = a.run
+    let wood: u32 = 0x8C5C3C
+    let wood2: u32 = 0x684030
+    // Timbers and backboard.
+    for x in 0..core.W {
+        let c: u32 = if x % 2 == 0 { 0x3A2832 } else { 0x33222C }
+        g.well.block(gfx.v3(x.to_f32() - 4.5, -0.2, -1.15), gfx.v3(1.0, 20.0, 0.3), gfx.NO_TURN, gfx.PLANK, gfx.hex(c), gfx.hex(gfx.tone(c, 0.82)))
+    }
+    for s in [-1.0f32, 1.0f32] {
+        g.well.block(gfx.v3(s * 5.55, 0.1, -0.3), gfx.v3(1.05, 21.6, 1.5), gfx.NO_TURN, gfx.PLANK, gfx.hex(wood), gfx.hex(wood2))
+        for y in [-9.4f32, 0.0f32, 9.4f32] { g.well.block(gfx.v3(s * 5.55, y, -0.3), gfx.v3(1.2, 0.5, 1.65), gfx.NO_TURN, gfx.METAL, gfx.hex(0x5C6070), gfx.hex(0x444858)) }
+    }
+    g.well.block(gfx.v3(0.0, -10.75, -0.3), gfx.v3(12.8, 1.1, 1.7), gfx.NO_TURN, gfx.SIDING, gfx.hex(wood), gfx.hex(wood2))
+    g.well.block(gfx.v3(0.0, 11.1, -1.3), gfx.v3(13.4, 1.0, 1.0), gfx.NO_TURN, gfx.SIDING, gfx.hex(wood), gfx.hex(wood2))
+    let sway = gfx.sin(a.t * 1.3) * 0.08 + a.shake * gfx.sin(a.t * 14.0) * 0.12
+    let lamp = gfx.v3(-6.9 + sway, 7.0, 0.6)
+    let flick = 1.0 + gfx.sin(a.t * 11.0) * 0.05
+    g.well.beam(gfx.v3(-6.2, 9.4, -0.3), gfx.v3(-7.3, 9.4, -0.3), 0.3, gfx.PLANK, wood, wood2)
+    g.well.put(a.art.props[LANTERN], gfx.Pose { p: gfx.v3(lamp.x, 8.1, 0.2), sx: 2.0, sy: 2.0 })
+    g.well.glow(gfx.v3(lamp.x, 7.8, 0.6), 7.0, gfx.fade(gfx.hex(0xFFA040), 0.32 * flick))
+    g.well.lamp(gfx.v3(lamp.x + 1.2, 7.6, 3.0), 17.0, gfx.lit(0xFFA850, 1.5 * flick))
+    if a.blast > 0.0 { g.well.lamp(gfx.v3(-9.0, -2.0, 4.0), 22.0, gfx.lit(0xFF8840, 3.0 * a.blast)) }
+
+    // Crates.
+    let dusty = r.dust > 0.0
+    let clearing = r.stage == .Clear
+    let k2 = gfx.unit(1.0 - r.timer / core.CLEAR_TIME)
+    let falling = r.stage == .Fall && !r.choosing()
+    let doomed = if falling { r.promise() } else { [] }
+    let throb = 0.5 + 0.5 * gfx.sin(a.t * 12.0)
+    for y in 0..core.H {
+        for x in 0..core.W {
+            let c = r.at(x, y)
+            if c == 0 { continue }
+            let p = cell_at(x.to_f32(), y.to_f32() + r.aloft(x, y))
+            if p.y > 12.5 { continue }
+            let i = (y * core.W + x).to_u64()
+            if clearing && r.doomed[i] {
+                // Swell, flash, gone.
+                let s = if k2 < 0.45 { 1.0 + k2 * 0.7 } else { 1.32 * (1.0 - gfx.unit((k2 - 0.45) / 0.45)) }
+                if s > 0.05 { draw_cell(mut g.well, a.art, gfx.v3(p.x, p.y, 0.25), s, c, false, 0.10 + 0.32 * gfx.unit(k2 * 2.2)) }
+                g.well.glow(gfx.v3(p.x, p.y, 0.7), 2.6, gfx.fade(gfx.hex(cargo_colour(c)), 0.12 * (1.0 - k2)))
+            } else {
+                // Whatever this drop would blow up shivers.
+                let lit = falling && doomed[i]
+                draw_cell(mut g.well, a.art, if lit { gfx.v3(p.x, p.y, 0.08) } else { p }, 1.0, c, dusty, if lit { 0.12 + 0.30 * throb } else { 0.0 })
+            }
+        }
+    }
+    if falling {
+        let four = r.landing()
+        let white = gfx.unit(r.lock / 0.5) * 0.35
+        for i in 0..4u64 {
+            let q = four[i]
+            let crate = r.piece.load.crate(i)
+            let c = gfx.hex(gfx.tone(cargo_colour(crate), 1.35))
+            let m = r.piece.cell(i)
+            if q.y < core.H {
+                let hit = doomed[(q.y * core.W + q.x).to_u64()]
+                let at = cell_at(q.x.to_f32(), q.y.to_f32())
+                let o = gfx.Pose { p: gfx.add(at, gfx.v3(0.0, 0.0, -0.3)), hot: 0.8 }
+                o.tint = gfx.Col { r: c.r, g: c.g, b: c.b, a: 0.0 }
+                g.well.put(a.art.ghost, o)
+                g.well.glow(gfx.add(at, gfx.v3(0.0, 0.0, 0.2)), if hit { 2.6 } else { 1.4 }, gfx.fade(c, if hit { 0.35 + 0.35 * throb } else { 0.16 }))
+            }
+            let p = cell_at(m.x.to_f32(), m.y.to_f32())
+            draw_cell(mut g.well, a.art, gfx.v3(p.x, p.y, 0.12), 1.0, crate, false, white)
+        }
+    }
+    // Kegs and rockets going off.
+    for b in a.booms {
+        let k = b.t / 0.45
+        // Many at once share the light, so colours survive.
+        let fade = (1.0 - k) * (1.0 - k) * (if a.booms.len() > 2 { 0.6 } else { 1.0 })
+        if b.rocket {
+            for i in 0..20i32 {
+                let d = i.to_f32() * 0.9
+                if d > k * 60.0 { break }
+                let c = gfx.fade(gfx.hex(0xFFE090), fade * 1.3)
+                for s in [-1.0f32, 1.0f32] {
+                    if std.f32.abs(b.p.x + d * s) < 5.2 { g.well.glow(gfx.v3(b.p.x + d * s, b.p.y, 0.9), 2.4, c) }
+                    if std.f32.abs(b.p.y + d * s) < 10.4 { g.well.glow(gfx.v3(b.p.x, b.p.y + d * s, 0.9), 2.4, c) }
+                }
+            }
+        } else {
+            g.well.glow(gfx.v3(b.p.x, b.p.y, 1.0), 4.0 + 7.0 * k, gfx.fade(gfx.hex(0xFFA050), fade * 1.1))
+            for i in 0..14i32 {
+                let an = i.to_f32() * 0.449
+                let d = 0.6 + 4.2 * gfx.ease(k)
+                g.well.glow(gfx.v3(b.p.x + gfx.cos(an) * d, b.p.y + gfx.sin(an) * d, 0.9), 1.5, gfx.fade(gfx.hex(0xFFD080), fade * 1.2))
+            }
+        }
+        g.well.lamp(gfx.v3(b.p.x, b.p.y, 3.0), 13.0, gfx.lit(0xFFA050, 4.0 * fade / a.booms.len().to_f32()))
+    }
+    // The fuse up the right-hand post: at the top, High Noon.
+    let high = r.noon > 0.0
+    let fill = gfx.unit(if high { r.noon / core.NOON } else { a.heat_seen / 100.0 })
+    let tall = 17.6 * fill
+    let hot = gfx.hex(if high { if throb > 0.5 { 0xFFF0A0 } else { 0xFFC040 } } else { 0xF07828 })
+    g.well.block(gfx.v3(5.55, 0.0, 0.46), gfx.v3(0.62, 18.0, 0.1), gfx.NO_TURN, gfx.PLAIN, gfx.hex(0x1C1018), gfx.hex(0x1C1018))
+    if tall > 0.05 {
+        g.well.block(gfx.v3(5.55, -8.8 + tall * 0.5, 0.56), gfx.v3(0.40, tall, 0.12), gfx.NO_TURN, gfx.PLAIN, hot, hot)
+        g.well.glow(gfx.v3(5.55, -8.8 + tall, 0.9), 1.6 + throb * 0.6, gfx.fade(hot, 1.0))
+    }
+    if high {
+        g.well.lamp(gfx.v3(0.0, 9.0, 5.0), 26.0, gfx.lit(0xFFD060, 2.2 + throb * 0.6))
+        for i in 0..7i32 { g.well.glow(gfx.v3(-5.0 + i.to_f32() * 1.66, 10.4, 0.8), 3.4, gfx.fade(gfx.hex(0xFFC850), 0.30 + 0.2 * gfx.sin(a.t * 9.0 + i.to_f32()))) }
+    }
+    // Rock on its way up.
+    for i in 0..r.pending { g.well.block(gfx.v3(-5.55, -9.0 + i.to_f32() * 1.1, 0.7), gfx.v3(0.8, 0.9, 0.5), gfx.NO_TURN, gfx.CRATE, gfx.hex(0xE05840), gfx.hex(0xA03C30)) }
+    // What comes next, and what is in the saddlebag.
+    g.well.block(gfx.v3(8.05, 3.6, -0.7), gfx.v3(3.6, 13.6, 0.4), gfx.NO_TURN, gfx.PLANK, gfx.hex(0x5C3C34), gfx.hex(0x4C3030))
+    for i in 0..4u64 { draw_load(mut g.well, a.art, r.queue[i], gfx.v3(8.05, 8.2 - i.to_f32() * 3.05, 0.0), if i == 0 { 0.78 } else { 0.62 }, false) }
+    g.well.block(gfx.v3(8.05, -6.2, -0.7), gfx.v3(3.6, 4.6, 0.4), gfx.NO_TURN, gfx.PLANK, gfx.hex(0x5C3C34), gfx.hex(0x4C3030))
+    let n = on_screen(g, gfx.v3(8.05, 10.1, 0.0), true)
+    g.mid(n.x, n.y - 10.0, 3.0, "NEXT", gfx.ink(0xE8D0A0))
+    let h = on_screen(g, gfx.v3(8.05, -4.3, 0.0), true)
+    g.mid(h.x, h.y - 10.0, 3.0, "ITEMS", gfx.ink(0xE8D0A0))
+    for i in 0..3u64 {
+        let q = on_screen(g, gfx.v3(8.05, -5.45 - i.to_f32() * 1.25, 0.0), true)
+        let id = r.bag[i]
+        let full = id != core.NO_ITEM
+        g.rect(q.x - 12.0, q.y - 26.0, 52.0, 52.0, gfx.fade(gfx.ink(0x180C14), if full { 0.75 } else { 0.4 }))
+        g.bold(q.x - 46.0, q.y - 12.0, 3.5, "${i + 1}", gfx.ink(if full { AMBER } else { 0x8C6C60 }))
+        if full { g.icon(a.art.items[id.to_u64()], q.x - 10.0, q.y - 24.0, 3.0) }
+    }
+    if dusty {
+        for i in 0..14i32 {
+            let q = (a.t * 0.35 + gfx.hash(i, 3)) % 1.0
+            g.well.glow(gfx.v3(gfx.hash(i, 1) * 9.0 - 5.5 + q * 2.0, gfx.hash(i, 2) * 13.0 - 9.0, 0.9), 7.0, gfx.fade(gfx.hex(0xB08048), 0.20 * gfx.sin(q * 3.14)))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the interface
+
+fn App.draw_flights(a: App, mut g: gfx.Gfx) {
+    for f in a.flights {
+        if f.t < 0.0 { continue }
+        let from = on_screen(g, f.from, true)
+        let to = on_screen(g, gfx.v3(a.hero_x(), 1.7, 0.0), false)
+        let k = gfx.ease(f.t)
+        let x = from.x + (to.x - from.x) * k
+        let y = from.y + (to.y - from.y) * k - gfx.sin(f.t * 3.14) * 220.0 * f.bend
+        let s = 3.0 * (1.0 - 0.35 * k)
+        g.icon(a.art.icons[f.cargo.to_u64()], x - 8.0 * s, y - 8.0 * s, s)
+    }
+}
+
+fn meter(mut g: gfx.Gfx, x: f32, y: f32, w: f32, h: f32, k: f32, slow: f32, c: u32) {
+    g.rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, gfx.ink(0x180C14))
+    g.rect(x, y, w, h, gfx.ink(0x4C2C34))
+    g.rect(x, y, w * gfx.unit(slow), h, gfx.ink(0xFFF0D0))
+    g.rect(x, y, w * gfx.unit(k), h, gfx.ink(c))
+    g.rect(x, y, w * gfx.unit(k), 3.0, gfx.ink(gfx.tone(c, 1.5)))
+}
+
+/// Three bounties and how far along they are.
+fn App.draw_bounties(a: App, mut g: gfx.Gfx, x: f32, y: f32, now: Vec<i32>) {
+    if core.finished(a.save) { return }
+    let list = core.bounties(a.save.rank)
+    for i in 0..3u64 {
+        let b = list[i]
+        let done = now[i] >= b.n
+        let c = gfx.ink(if done { 0xA0E870 } else { PAPER })
+        let at = y + i.to_f32() * 30.0
+        g.rect(x, at + 1.0, 18.0, 18.0, gfx.ink(0x180C14))
+        g.rect(x + 3.0, at + 4.0, 12.0, 12.0, gfx.ink(if done { 0xA0E870 } else { 0x5C4048 }))
+        let text = core.bounty_text(b)
+        if !done && b.n > 1 { text.push("  ${now[i]}/${b.n}") }
+        g.bold(x + 30.0, at, 2.5, text, c)
+    }
+}
+
+fn App.draw_hud(a: App, mut g: gfx.Gfx) {
+    let r: view core.Run = a.run
+    let paper = gfx.ink(PAPER)
+    g.rect(0.0, 0.0, 500.0, if core.finished(a.save) { 146.0 } else { 252.0 }, gfx.fade(gfx.ink(0x180C14), 0.42))
+    g.bold(36.0, 32.0, 5.0, "${r.dist.to_i32()} YD", paper)
+    g.bold(38.0, 82.0, 2.5, core.zone_name(r.zone), gfx.ink(0xE8C890))
+    let gold = "${r.gold}"
+    g.icon(a.art.icons[core.GOLD.to_u64()], 250.0, 26.0, 3.0)
+    g.bold(304.0, 34.0, 4.0, gold, gfx.ink(AMBER))
+    // Eight meetings to a place, the last a boss.
+    let done = (r.met - 1) % core.LEG
+    for i in 0..core.LEG {
+        let x = 40.0 + i.to_f32() * 26.0
+        let boss = i == core.LEG - 1
+        let s: f32 = if boss { 20.0 } else { 14.0 }
+        g.rect(x - 2.0, 118.0 - s * 0.5, s + 4.0, s + 4.0, gfx.ink(0x180C14))
+        g.rect(x, 120.0 - s * 0.5, s, s, gfx.ink(if i < done { 0xA0E870 } else { if i == done { AMBER } else { if boss { 0xB04038 } else { 0x6C5058 } } }))
+    }
+    a.draw_bounties(mut g, 38.0, 150.0, core.progress(a.save, a.run))
+
+    // What the rider is carrying.
+    let stock = [(core.LEAD, r.ammo), (core.DYNAMITE, r.charges), (core.KEY, r.keys), (core.SHOE, r.shield)]
+    let y = g.uh - 86.0
+    g.panel(28.0, y - 12.0, 470.0, 74.0, 3.0, gfx.fade(gfx.ink(0x5C3C34), 0.92))
+    for i in 0..4u64 {
+        let s = stock[i]
+        let x = 46.0 + i.to_f32() * 112.0
+        g.icon(a.art.icons[s.0.to_u64()], x, y, 3.0)
+        g.bold(x + 52.0, y + 14.0, 3.0, "${s.1}", if s.1 > 0 { paper } else { gfx.ink(0x9C8078) })
+    }
+    // Perks picked up.
+    let n: i32 = 0
+    for id in 0..core.PERKS {
+        let c = r.has(id)
+        if c > 0 {
+            let text = if c > 1 { "${core.perk(id).name} x$c" } else { core.perk(id).name }
+            g.bold(38.0, y - 46.0 - n.to_f32() * 27.0, 2.5, text, gfx.ink(0xD8C8E8))
+            n += 1
+        }
+    }
+
+    // The foe's plate.
+    let f = r.foe
+    if a.foe_x < 6.6 && r.stage != .Over && !r.choosing() {
+        let k = core.kind(f.id)
+        let boss = f.id >= core.FIRST_BOSS && f.id < core.BOULDER
+        let s = a.art.foes[f.id.to_u64() * 4]
+        let up: f32 = if f.id == 3 { 1.5 } else { 0.0 }
+        let p = on_screen(g, gfx.v3(a.foe_x, s.h / gfx.DENSITY + up + 0.5, 0.0), false)
+        let w: f32 = if boss { 300.0 } else { 190.0 }
+        let x = std.f32.min(p.x, g.uw * 0.62 - w * 0.5 - 30.0)
+        let y = std.f32.max(p.y - 48.0, 250.0)
+        g.bold_mid(x, y - 28.0, 2.5, k.name, paper)
+        meter(mut g, x - w * 0.5, y, w, 15.0, std.f32.max(f.hp.to_f32(), 0.0) / f.max.to_f32(), a.hp_seen, if f.id == core.STRONGBOX { 0x35ABB0 } else { 0xD84840 })
+        if f.every > 0.0 && r.facing() {
+            let left = f.fuse / f.every
+            meter(mut g, x - w * 0.5, y + 22.0, w, 6.0, left, 0.0, if f.fuse < 1.6 && gfx.sin(a.t * 22.0) > 0.0 { 0xFFFFFF } else { AMBER })
+            if r.tied > 0.0 { g.bold_mid(x, y + 36.0, 2.5, "ROPED ${std.f32.ceil(r.tied).to_i32()}", gfx.ink(0xF0D890)) } else { if f.id < core.BOULDER { g.bold_mid(x, y + 36.0, 2.0, core.trick_name(core.trick_of(f.id, f.turn)), gfx.ink(0xFFB080)) } }
+        }
+        g.icon(a.art.icons[k.weak.to_u64()], x + w * 0.5 + 6.0, y - 12.0, 2.5)
+        if f.id < core.BOULDER { g.bold(x + w * 0.5 + 46.0, y + 1.0, 2.0, "x2", gfx.ink(AMBER)) }
+    }
+}
+
+fn shade(mut g: gfx.Gfx, k: f32) { let w = g.uw; let h = g.uh; g.rect(0.0, 0.0, w, h, gfx.fade(gfx.ink(0x140A14), k)) }
+
+fn App.draw_offer(a: App, mut g: gfx.Gfx) {
+    let r: view core.Run = a.run
+    let on = gfx.unit(r.settled * 4.0)
+    shade(mut g, 0.62 * on)
+    let cx = g.uw * 0.5
+    g.bold_mid(cx, 190.0, 6.0, "TAKE ONE", gfx.ink(PAPER))
+    let n = r.offers.len()
+    for i in 0..n {
+        let id = r.offers[i]
+        let p = core.perk(id)
+        let here = i == r.cursor
+        let w: f32 = 380.0
+        let x = cx + (i.to_f32() - (n.to_f32() - 1.0) * 0.5) * 420.0 - w * 0.5
+        let y = 320.0 + (1.0 - gfx.spring(gfx.unit(r.settled * 3.0 - i.to_f32() * 0.3))) * 500.0 - (if here { 22.0 } else { 0.0 })
+        g.panel(x, y, w, 330.0, 5.0, gfx.ink(if here { 0xE8CC98 } else { 0xB09470 }))
+        let art = perk_icon(id)
+        g.icon(a.art.icons[art.to_u64()], x + w * 0.5 - 48.0, y + 26.0, 6.0)
+        g.mid(x + w * 0.5, y + 138.0, 3.5, p.name, gfx.ink(0x4C1C1C))
+        let _ = g.wrap(x + w * 0.5, y + 190.0, w - 60.0, 2.5, p.text, gfx.ink(0x5C3C30))
+        let have = r.has(id)
+        if have > 0 { g.mid(x + w * 0.5, y + 290.0, 2.5, "YOU HAVE $have", gfx.ink(0x8C4C30)) }
+        if here { g.bold_mid(x + w * 0.5, y + 348.0, 3.0, "ENTER", gfx.ink(AMBER)) }
+    }
+}
+
+fn perk_icon(id: u8) -> u8 {
+    match id {
+        0 | 6 | 10 => core.LEAD
+        1 | 7 | 11 => core.DYNAMITE
+        2 => core.KEY
+        8 | 9 => core.SHOE
+        3 | 4 => core.GOLD
+        5 => core.GRIT
+        13 => core.SUPPLY
+        _ => core.ROCK
+    }
+}
+
+fn App.draw_pause(a: App, mut g: gfx.Gfx) {
+    shade(mut g, 0.66)
+    let cx = g.uw * 0.5
+    g.bold_mid(cx, 300.0, 8.0, "HOLD YOUR HORSES", gfx.ink(PAPER))
+    for i in 0..4i32 {
+        let s: str = match i { 0 => "Esc  ride on", 1 => "Up  give up this ride", 2 => "M  sound: ${if a.save.mute { "off" } else { "on" }}", _ => "V  shaking and flashes: ${if a.save.calm { "off" } else { "on" }}" }
+        g.bold_mid(cx, 440.0 + i.to_f32() * 48.0, 3.5, s, gfx.ink(0xE8D0A0))
+    }
+    for i in 0..3u64 {
+        let id = a.run.bag[i]
+        if id == core.NO_ITEM { continue }
+        let what = core.item(id)
+        let y = 690.0 + i.to_f32() * 62.0
+        g.icon(a.art.items[id.to_u64()], cx - 420.0, y - 14.0, 3.0)
+        g.bold(cx - 350.0, y, 3.0, "${i + 1}  ${what.name}", gfx.ink(AMBER))
+        g.bold(cx - 20.0, y + 3.0, 2.5, what.text, gfx.ink(PAPER))
+    }
+}
+
+fn App.draw_lesson(a: App, mut g: gfx.Gfx) {
+    shade(mut g, 0.72)
+    let cx = g.uw * 0.5
+    let w: f32 = 1240.0
+    let x = cx - w * 0.5
+    g.panel(x, 90.0, w, 890.0, 5.0, gfx.ink(0xE8CC98))
+    let dark = gfx.ink(0x4C1C1C)
+    let soft = gfx.ink(0x5C3C30)
+    g.mid(cx, 124.0, 6.0, "HOW TO RIDE", dark)
+    let _ = g.wrap(cx, 194.0, w - 120.0, 3.0, "Touch four crates of a kind and they blow up, and get used. No rows needed. Get pushed off the left of the trail and the ride is over.", soft)
+    let lines = ["Shoots the foe", "Blows up the foe, and rockfalls", "Opens strongboxes", "Soaks up shoves", "Pays", "Pushes you forward"]
+    for i in 0..6u64 {
+        let lx = x + 90.0 + (i % 2).to_f32() * 560.0
+        let ly = 330.0 + (i / 2).to_f32() * 78.0
+        g.icon(a.art.tiles[i + 1], lx, ly, 4.0)
+        g.text(lx + 86.0, ly + 4.0, 3.0, core.cargo_name((i + 1).to_u8()), dark)
+        g.text(lx + 86.0, ly + 36.0, 2.5, lines[i], soft)
+    }
+    let _ = g.wrap(cx, 588.0, w - 120.0, 3.0, "Every blast can set off another, worth more each time. Kegs blow up what is near, rockets a whole row and column. Blow something up beside a ? crate and you get an item.", soft)
+    let keys = [("Left Right", "Move"), ("Up or X", "Turn"), ("Z", "Turn back"), ("Down", "Drop softly"), ("Space", "Drop hard"), ("1 2 3", "Use an item")]
+    for i in 0..6u64 {
+        let lx = x + 170.0 + (i / 3).to_f32() * 500.0
+        let ly = 722.0 + (i % 3).to_f32() * 46.0
+        g.text(lx, ly, 3.0, keys[i].0, dark)
+        g.text(lx + 230.0, ly, 3.0, keys[i].1, soft)
+    }
+    if gfx.sin(a.t * 5.0) > -0.5 { g.mid(cx, 890.0, 4.0, "ENTER TO SET OUT", gfx.ink(0xA03028)) }
+}

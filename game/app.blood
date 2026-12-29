@@ -1,0 +1,301 @@
+/// Everything the player sees between the rules and the renderer.
+namespace game
+
+@derive(Copy, Eq)
+pub enum Screen { Title, Town, Trails, Ride }
+
+/// One frame of input, already sorted out by meaning.
+pub struct Hands {
+    k: core.Keys
+    /// Presses for the ride, in the order they came.
+    acts: Vec<core.Act> = []
+    escape: bool = false
+    pause: bool = false
+    mute: bool = false
+    calm: bool = false
+    full: bool = false
+    up: bool = false
+    pick: i32 = 0
+}
+
+/// A scrap in the air. Kinds: 0 chip, 1 puff, 2 spark, 3 coin.
+@derive(Copy)
+struct Bit { p: gfx.V3, v: gfx.V3, c: gfx.Col, size: f32, life: f32, max: f32, fall: f32, kind: u8, well: bool }
+
+/// Words that float up and fade.
+struct Pop { p: gfx.V3, well: bool, text: str, c: u32, k: f32, t: f32 }
+
+/// Cargo on its way from the well to whoever needs it, in interface units.
+@derive(Copy)
+struct Flight { from: gfx.V3, cargo: u8, t: f32, bend: f32 }
+
+/// A bullet's streak, or a stick of dynamite turning over.
+@derive(Copy)
+struct Shot { cargo: u8, n: i32, weak: bool, t: f32, wait: f32, to: gfx.V3 }
+
+/// A keg or a rocket going off in the well.
+@derive(Copy)
+struct Boom { p: gfx.V3, rocket: bool, t: f32 }
+
+/// A beaten foe on its way out.
+@derive(Copy)
+struct Corpse { id: u8, x: f32, t: f32 }
+
+struct Homecoming { dist: i32, gold: i32, beaten: i32, rows: i32, built: bool, before: Vec<i32>, after: Vec<i32>, rank: i32, best: bool }
+
+pub struct App {
+    art: Art
+    save: core.Save
+    save_path: str
+    dirty: bool = false
+    mix: audio.Mixer
+    rng: core.Rng
+    screen: Screen = .Title
+    going: Screen = .Title
+    moving: bool = false
+    /// 1 is a black screen.
+    curtain: f32 = 1.0
+    quit: bool = false
+    full: bool = false
+    t: f32 = 0.0
+    dt: f32 = 0.0
+    hands: Hands
+
+    run: core.Run
+    hand: core.Hand
+    /// Rules run at a fixed sixty steps a second; this is what's left over.
+    owed: f32 = 0.0
+    paused: bool = false
+    lesson: bool = false
+    scroll: f32 = 0.0
+    bounds: Vec<f32>
+    mood: gfx.Mood
+    top: gfx.Col
+    low: gfx.Col
+    lead_seen: f32 = 60.0
+    hero_pose: u64 = 0
+    hero_hold: f32 = 0.0
+    hero_hurt: f32 = 0.0
+    foe_act: f32 = 0.0
+    foe_flash: f32 = 0.0
+    foe_x: f32 = 20.0
+    hp_seen: f32 = 1.0
+    shake: f32 = 0.0
+    muzzle: f32 = 0.0
+    blast: f32 = 0.0
+    blast_at: gfx.V3
+    flash: f32 = 0.0
+    flash_c: u32 = 0xFFFFFF
+    stop: f32 = 0.0
+    drop_y: f32 = 0.0
+    bits: Vec<Bit>
+    pops: Vec<Pop>
+    flights: Vec<Flight>
+    shots: Vec<Shot>
+    corpses: Vec<Corpse>
+    booms: Vec<Boom> = []
+    /// Where the last blast was, for cargo to fly from.
+    from: gfx.V3 = gfx.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    heat_seen: f32 = 0.0
+    banner: str = ""
+    /// A smaller line under it.
+    under: str = ""
+    banner_t: f32 = 0.0
+    dust_t: f32 = 0.0
+
+    sel: i32 = 0
+    town_x: f32 = 0.0
+    walk: f32 = 0.0
+    trails: Vec<u8>
+    poster: u64 = 0
+    home: Option<Homecoming> = .None
+    home_t: f32 = 0.0
+    /// Seconds into a building going up, or below zero.
+    raising: f32 = -1.0
+}
+
+pub fn App.new(move art: Art, move save: core.Save, path: str, seed: u64, move mix: audio.Mixer) -> App {
+    let k = look(0)
+    let taught = save.taught
+    App {
+        art, save, save_path: path.clone(), mix, rng: core.Rng { state: seed }
+        hands: Hands { k: core.Keys {} }
+        run: core.Run.start(seed, Vec.filled(core.TRADES, 0), 0, 0), hand: core.Hand.new(0.12, 0.3)
+        bounds: [], mood: k.mood, top: gfx.hex(k.top), low: gfx.hex(k.low), blast_at: gfx.v3(0.0, 0.0, 0.0)
+        bits: [], pops: [], flights: [], shots: [], corpses: [], trails: [0]
+        lesson: !taught
+    }
+}
+
+pub fn App.rnd(mut a: App) -> f32 { a.rng.below(100000).to_f32() / 100000.0 }
+
+pub fn App.go(mut a: App, s: Screen) {
+    if a.moving { return }
+    a.going = s
+    a.moving = true
+    a.mix.play(audio.CARD, 1.0, 0.8, 0.5)
+}
+
+fn App.say(mut a: App, s: str) { a.banner = s.clone(); a.under = ""; a.banner_t = 2.6 }
+
+fn App.pop(mut a: App, p: gfx.V3, well: bool, text: str, c: u32, k: f32) {
+    // Words that would land on each other step aside.
+    let y = p.y
+    for q in a.pops { if q.well == well && q.t < 0.35 && std.f32.abs(q.p.x - p.x) < 2.0 && std.f32.abs(q.p.y - y) < (if well { 1.0 } else { 0.55 }) { y += if well { 1.15 } else { 0.6 } } }
+    a.pops.push(Pop { p: gfx.v3(p.x, y, p.z), well, text: text.clone(), c, k, t: 0.0 })
+}
+
+/// Throws `n` scraps out from `p`.
+fn App.burst(mut a: App, p: gfx.V3, n: i32, speed: f32, c: gfx.Col, size: f32, kind: u8, well: bool) {
+    if a.bits.len() > 900 { return }
+    for _ in 0..n {
+        let an = a.rnd() * std.f32.TAU
+        let s = speed * (0.3 + a.rnd() * 0.9)
+        let life = (0.35 + a.rnd() * 0.5) * (if kind == 1 { 1.5 } else { 1.0 })
+        let v = gfx.v3(gfx.cos(an) * s, gfx.sin(an) * s * 0.8 + speed * 0.45, (a.rnd() - 0.5) * s)
+        let fall: f32 = match kind { 1 => -1.2, 2 => 3.0, _ => if well { 34.0 } else { 15.0 } }
+        a.bits.push(Bit { p, v, c, size: size * (0.7 + a.rnd() * 0.6), life, max: life, fall, kind, well })
+    }
+}
+
+fn App.move_bits(mut a: App) {
+    let dt = a.dt
+    for b in mut a.bits {
+        b.life -= dt
+        b.v.y -= b.fall * dt
+        b.p = gfx.add(b.p, gfx.mul(b.v, dt))
+        if !b.well && b.p.y < 0.08 && b.v.y < 0.0 { b.p.y = 0.08; b.v = gfx.v3(b.v.x * 0.6, -b.v.y * 0.35, b.v.z * 0.6) }
+    }
+    a.bits.retain { b => b.life > 0.0 }
+    for p in mut a.pops { p.t += dt }
+    a.pops.retain { p => p.t < 1.15 }
+    for f in mut a.flights { f.t += dt * 2.6 }
+    a.flights.retain { f => f.t < 1.0 }
+    for b in mut a.booms { b.t += dt }
+    a.booms.retain { b => b.t < 0.45 }
+    for c in mut a.corpses { c.t += dt }
+    a.corpses.retain { c => c.t < 0.9 }
+    a.shake = std.f32.max(a.shake - dt * 2.4, 0.0)
+    a.muzzle = std.f32.max(a.muzzle - dt * 9.0, 0.0)
+    a.blast = std.f32.max(a.blast - dt * 2.8, 0.0)
+    a.flash = std.f32.max(a.flash - dt * 3.0, 0.0)
+    a.foe_act = std.f32.max(a.foe_act - dt, 0.0)
+    a.foe_flash = std.f32.max(a.foe_flash - dt * 6.0, 0.0)
+    a.hero_hold = std.f32.max(a.hero_hold - dt, 0.0)
+    a.hero_hurt = std.f32.max(a.hero_hurt - dt * 3.0, 0.0)
+    a.banner_t = std.f32.max(a.banner_t - dt, 0.0)
+}
+
+fn App.draw_bits(a: App, mut g: gfx.Gfx) {
+    for b in a.bits {
+        let k = b.life / b.max
+        if b.kind == 2 {
+            let c = gfx.fade(b.c, k * 1.8)
+            if b.well { g.well.glow(b.p, b.size, c) } else { g.set.glow(b.p, b.size, c) }
+            continue
+        }
+        let s = match b.kind { 1 => b.size * (0.35 + 0.9 * (1.0 - k)) * (if k < 0.35 { k / 0.35 } else { 1.0 }), _ => b.size }
+        let o = gfx.Pose { p: b.p, sx: s, sy: s, q: gfx.turn(gfx.v3(0.0, 0.0, 1.0), if b.kind == 0 { b.life * 9.0 } else { 0.0 }), tint: gfx.Col { r: b.c.r, g: b.c.g, b: b.c.b, a: 0.0 }, hot: if b.well { 0.45 } else { 0.0 } }
+        let spr = match b.kind { 1 => a.art.puff, 3 => a.art.coin, _ => a.art.chip }
+        if b.well { g.well.put(spr, o) } else { g.set.put(spr, o) }
+    }
+}
+
+/// Where a point on either set lands on the interface.
+fn on_screen(g: gfx.Gfx, p: gfx.V3, well: bool) -> gfx.V3 {
+    let q = if well { g.well.cam.project(p) } else { g.set.cam.project(p) }
+    gfx.v3((q.x * 0.5 + 0.5) * g.uw, (0.5 - q.y * 0.5) * g.uh, q.z)
+}
+
+fn App.draw_pops(a: App, mut g: gfx.Gfx) {
+    for p in a.pops {
+        let q = on_screen(g, p.p, p.well)
+        let k = p.k * (if p.t < 0.12 { 0.6 + p.t * 4.6 } else { 1.0 + std.f32.max(0.24 - p.t, 0.0) })
+        g.bold_mid(q.x, q.y - gfx.ease(p.t) * 60.0 - 4.0 * k, k, p.text, gfx.fade(gfx.ink(p.c), gfx.unit((1.15 - p.t) * 3.5)))
+    }
+}
+
+/// Lights the travelling set, easing from one place's weather to the next.
+fn App.weather(mut a: App, want: gfx.Mood, top: u32, low: u32) {
+    let k = if a.curtain > 0.98 { 1.0 } else { gfx.unit(a.dt * 0.7) }
+    a.mood = gfx.mix_mood(a.mood, want, k)
+    a.top = gfx.mixc(a.top, gfx.hex(top), k)
+    a.low = gfx.mixc(a.low, gfx.hex(low), k)
+}
+
+/// The usual seat: a long lens, looking a little down.
+fn App.seat(a: App, mut g: gfx.Gfx, x: f32, y: f32, far: f32) {
+    let aspect = g.uw / g.uh
+    let back = far * std.f32.max(1.0, 1.7778 / aspect)
+    let k = if a.save.calm { 0.0 } else { a.shake * a.shake * 0.35 }
+    let wob = gfx.v3(gfx.sin(a.t * 67.0) * k, gfx.cos(a.t * 59.0) * k, 0.0)
+    let sway = gfx.sin(a.t * 0.23) * 0.25
+    let eye = gfx.add(gfx.v3(x + sway, y + back * 0.135, back * 0.99), wob)
+    g.set.cam = gfx.Camera.look(eye, gfx.add(gfx.v3(x + sway * 0.4, y, 0.0), gfx.mul(wob, 0.6)), 0.0, 0.42, aspect)
+    g.set.mid = gfx.v3(x, 0.0, -3.0)
+    g.set.mood = a.mood
+    g.focus = back
+    g.blur = 9.0
+}
+
+/// One frame of everything but reading input and presenting.
+pub fn App.step(mut a: App, mut g: gfx.Gfx, dt: f32) {
+    a.dt = dt
+    a.t += dt
+    g.time = a.t
+    let speed: f32 = 2.6
+    a.curtain = if a.moving { std.f32.min(a.curtain + dt * speed, 1.0) } else { std.f32.max(a.curtain - dt * speed, 0.0) }
+    if a.moving && a.curtain >= 1.0 {
+        a.screen = a.going
+        a.moving = false
+        a.bits.clear()
+        a.pops.clear()
+        a.flights.clear()
+        a.shots.clear()
+        a.corpses.clear()
+        a.booms.clear()
+        a.arrive()
+    }
+    if a.moving { a.hands = Hands { k: core.Keys { left: a.hands.k.left, right: a.hands.k.right, down: a.hands.k.down } } }
+    if a.hands.mute { a.save.mute = !a.save.mute; a.dirty = true }
+    if a.hands.calm { a.save.calm = !a.save.calm; a.dirty = true }
+    a.mix.mute = a.save.mute
+    a.mix.duck = std.f32.max(a.curtain, if a.paused || a.lesson && a.screen == .Ride { 0.6 } else { 0.0 })
+    g.danger = 0.0
+    match a.screen {
+        .Title => a.play_title(mut g)
+        .Town => a.play_town(mut g)
+        .Trails => a.play_trails(mut g)
+        .Ride => a.play_ride(mut g)
+    }
+    let c = gfx.ink(a.flash_c)
+    c.a = if a.save.calm { 0.0 } else { a.flash * 0.55 }
+    if a.curtain > 0.0 { c = gfx.Col { r: 0.03, g: 0.015, b: 0.03, a: gfx.ease(a.curtain) }; if a.curtain > 0.45 { g.quads.clear() } }
+    g.wash = c
+}
+
+/// Sets out whatever a screen needs as the curtain goes up.
+fn App.arrive(mut a: App) {
+    a.shake = 0.0
+    a.banner_t = 0.0
+    match a.screen {
+        .Title => a.mix.song = audio.CAMP
+        .Town => {
+            a.mix.song = audio.TOWN
+            a.mix.tense = false
+            a.sel = 0
+            a.town_x = lot_x(0)
+            if a.home is .Some(h) { if h.built { a.sel = h.rank; a.town_x = lot_x(h.rank); a.raising = 0.0 } }
+            a.home_t = 0.0
+        }
+        .Trails => a.poster = 0
+        .Ride => {}
+    }
+}
+
+/// Writes the save if anything changed.
+pub fn App.keep(mut a: App) needs { std.sys.Fs, std.sys.Stdio } {
+    if !a.dirty || a.save_path.is_empty() { return }
+    a.dirty = false
+    write_save(a.save_path, a.save.encode())
+}

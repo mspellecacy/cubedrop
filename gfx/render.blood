@@ -1,0 +1,643 @@
+namespace gfx
+
+const TEX: u32 = 0x0DE1
+const FBO: u32 = 0x8D40
+const RB: u32 = 0x8D41
+const ABUF: u32 = 0x8892
+const EBUF: u32 = 0x8893
+const FLOATS: u32 = 0x1406
+const SHADOW: i32 = 2600
+/// Floats per instance: position, size, turn, and two more fours.
+const PER: u64 = 19
+/// The scene is never drawn taller than this; bigger windows stretch it.
+const TALLEST: i32 = 1080
+/// Pixels of a sprite to one unit of the world.
+pub const DENSITY: f32 = 16.0
+
+// What a box is made of.
+pub const PLAIN: f32 = 0.0
+pub const SIDING: f32 = 1.0
+pub const PLANK: f32 = 2.0
+pub const SAND: f32 = 3.0
+pub const STONE: f32 = 4.0
+pub const WINDOW: f32 = 5.0
+pub const SHINGLE: f32 = 6.0
+pub const SKY: f32 = 7.0
+pub const METAL: f32 = 8.0
+pub const CRATE: f32 = 9.0
+pub const SNOW: f32 = 10.0
+
+struct Mesh { v: Vec<f32>, idx: Vec<u32> }
+
+@derive(Copy)
+struct GpuMesh { vao: u32, inst: u32, count: i32 }
+
+@derive(Copy)
+struct Target { fbo: u32, tex: u32 }
+
+/// The light on a set, in linear colour.
+@derive(Copy)
+pub struct Mood { sun: V3, lamp: V3, sky: V3, earth: V3, fog: Col }
+
+pub fn mix_mood(a: Mood, b: Mood, t: f32) -> Mood {
+    Mood { sun: norm(mix3(a.sun, b.sun, t)), lamp: mix3(a.lamp, b.lamp, t), sky: mix3(a.sky, b.sky, t), earth: mix3(a.earth, b.earth, t), fog: mixc(a.fog, b.fog, t) }
+}
+
+/// One set of things to draw with its own camera and light.
+pub struct Layer {
+    sprites: Vec<f32>
+    boxes: Vec<f32>
+    glows: Vec<f32>
+    lamps: Vec<f32>
+    tints: Vec<f32>
+    cam: Camera
+    mood: Mood
+    /// Half the width of ground the sun's shadows cover, and its middle.
+    reach: f32 = 17.0
+    /// How far the ground has moved on, so its grain moves with it.
+    slide: f32 = 0.0
+    mid: V3
+}
+
+fn Layer.new() -> Layer {
+    let o = v3(0.0, 0.0, 0.0)
+    Layer {
+        sprites: [], boxes: [], glows: [], lamps: [], tints: [], mid: o
+        cam: Camera.look(v3(0.0, 0.0, 10.0), o, 0.0, 0.5, 1.0)
+        mood: Mood { sun: v3(0.0, 1.0, 0.0), lamp: o, sky: o, earth: o, fog: Col { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }
+    }
+}
+
+fn Layer.clear(mut l: Layer) {
+    l.sprites.clear()
+    l.boxes.clear()
+    l.glows.clear()
+    l.lamps.clear()
+    l.tints.clear()
+}
+
+pub struct Gfx {
+    win: u64
+    w: i32
+    h: i32
+    /// The size the scene is drawn at.
+    sw: i32 = 0
+    sh: i32 = 0
+    /// The interface is 1080 units tall and as wide as the window allows.
+    uw: f32 = 1920.0
+    uh: f32 = 1080.0
+    white: Spr
+    glyphs: Vec<Spr>
+    /// The set, behind, and the well, in front.
+    set: Layer
+    well: Layer
+    time: f32 = 0.0
+    focus: f32 = 24.0
+    blur: f32 = 7.0
+    /// A colour laid over everything, for fades and flashes.
+    wash: Col
+    danger: f32 = 0.0
+    quads: Vec<f32>
+    sprite_p: u32
+    sprite_sh: u32
+    box_p: u32
+    box_sh: u32
+    glow_p: u32
+    bright_p: u32
+    blur_p: u32
+    final_p: u32
+    ui_p: u32
+    card: GpuMesh
+    cube: GpuMesh
+    ui_vao: u32 = 0
+    ui_buf: u32 = 0
+    sheet: u32 = 0
+    shadow_fbo: u32 = 0
+    shadow_tex: u32 = 0
+    ms_fbo: u32 = 0
+    ms_col: u32 = 0
+    ms_depth: u32 = 0
+    scene: Target
+    over: Target
+    halo: Target
+    halo2: Target
+    depth_tex: u32 = 0
+}
+
+fn compile(kind: u32, src: str) -> u32 needs { Gl, std.sys.Stdio } {
+    let s = Gl.create_shader(kind)
+    let ok: i32 = 0
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(src.trim()) catch { _ => { std.sys.Stdio.eprintln("a shader holds a zero byte"); c"" } }
+        let list: [u64; 1] = [text.as_ptr()]
+        Gl.shader_source(s, 1, list, 0)
+        Gl.compile(s)
+    }
+    Gl.shader_iv(s, 0x8B81, mut ok)
+    if ok == 0 {
+        let out: Vec<u8> = Vec.filled(2048, 0)
+        let n: i32 = 0
+        Gl.shader_log(s, 2048, mut n, mut out)
+        out.truncate(n.to_u64())
+        let why = std.text.from_utf8(out) catch {
+            _ => {
+                std.sys.Stdio.eprintln("the shader log is not text")
+                ""
+            }
+        }
+        std.sys.Stdio.eprintln("a shader failed: $why")
+    }
+    s
+}
+
+fn program(vs: str, fs: str) -> u32 needs { Gl, std.sys.Stdio } {
+    let p = Gl.create_program()
+    Gl.attach(p, compile(0x8B31, vs))
+    Gl.attach(p, compile(0x8B30, fs))
+    Gl.link(p)
+    let ok: i32 = 0
+    Gl.program_iv(p, 0x8B82, mut ok)
+    if ok == 0 { std.sys.Stdio.eprintln("a shader program did not link") }
+    p
+}
+
+fn upload(m: Mesh) -> GpuMesh needs { Gl } {
+    let vao: u32 = 0
+    let vb: u32 = 0
+    let ib: u32 = 0
+    let inst: u32 = 0
+    Gl.gen_vao(1, mut vao)
+    Gl.bind_vao(vao)
+    Gl.gen_buf(1, mut vb)
+    Gl.bind_buf(ABUF, vb)
+    Gl.data_f(ABUF, m.v.len().to_i64() * 4, m.v, 0x88E4)
+    Gl.gen_buf(1, mut ib)
+    Gl.bind_buf(EBUF, ib)
+    Gl.data_u(EBUF, m.idx.len().to_i64() * 4, m.idx, 0x88E4)
+    Gl.attrib(0, 3, FLOATS, 0, 24, 0)
+    Gl.attrib(1, 3, FLOATS, 0, 24, 12)
+    Gl.attrib_on(0)
+    Gl.attrib_on(1)
+    Gl.gen_buf(1, mut inst)
+    Gl.bind_buf(ABUF, inst)
+    let sizes: [i32; 5] = [3, 4, 4, 4, 4]
+    let at: u64 = 0
+    for k in 0..5u64 {
+        let slot = k.to_u32() + 2
+        Gl.attrib(slot, sizes[k], FLOATS, 0, 76, at)
+        Gl.attrib_on(slot)
+        Gl.attrib_div(slot, 1)
+        at += sizes[k].to_u64() * 4
+    }
+    GpuMesh { vao, inst, count: m.idx.len().to_i32() }
+}
+
+fn vert(mut m: Mesh, p: V3, n: V3) { for f in [p.x, p.y, p.z, n.x, n.y, n.z] { m.v.push(f) } }
+
+fn card_mesh() -> Mesh {
+    let m = Mesh { v: [], idx: [0, 1, 2, 0, 2, 3] }
+    for c in [(-0.5f32, -0.5f32), (0.5f32, -0.5f32), (0.5f32, 0.5f32), (-0.5f32, 0.5f32)] { vert(mut m, v3(c.0, c.1, 0.0), v3(0.0, 0.0, 1.0)) }
+    m
+}
+
+fn cube_mesh() -> Mesh {
+    let m = Mesh { v: [], idx: [] }
+    for f in 0..6i32 {
+        let s: f32 = if f % 2 == 0 { 0.5 } else { -0.5 }
+        let n = match f / 2 { 0 => v3(s * 2.0, 0.0, 0.0), 1 => v3(0.0, s * 2.0, 0.0), _ => v3(0.0, 0.0, s * 2.0) }
+        let u = if f / 2 == 0 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) }
+        let w = cross(n, u)
+        let base = (m.v.len() / 6).to_u32()
+        for c in [(-0.5f32, -0.5f32), (0.5f32, -0.5f32), (0.5f32, 0.5f32), (-0.5f32, 0.5f32)] {
+            vert(mut m, add(mul(n, 0.5), add(mul(u, c.0), mul(w, c.1))), n)
+        }
+        for i in [base, base + 1, base + 2, base, base + 2, base + 3] { m.idx.push(i) }
+    }
+    m
+}
+
+fn filter(kind: i32) needs { Gl } {
+    Gl.tex_param(TEX, 0x2801, kind)
+    Gl.tex_param(TEX, 0x2800, kind)
+    Gl.tex_param(TEX, 0x2802, 0x812F)
+    Gl.tex_param(TEX, 0x2803, 0x812F)
+}
+
+fn size_target(t: Target, w: i32, h: i32) needs { Gl } {
+    Gl.bind_tex(TEX, t.tex)
+    Gl.tex_empty(TEX, 0, 0x881A, w, h, 0, 0x1908, 0x140B, .None)
+    filter(0x2601)
+    Gl.bind_fbo(FBO, t.fbo)
+    Gl.fbo_tex(FBO, 0x8CE0, TEX, t.tex, 0)
+}
+
+fn new_target() -> Target needs { Gl } {
+    let t = Target { fbo: 0, tex: 0 }
+    Gl.gen_fbo(1, mut t.fbo)
+    Gl.gen_tex(1, mut t.tex)
+    t
+}
+
+/// Sizes every off-screen buffer to the window.
+fn Gfx.resize(mut g: Gfx, w: i32, h: i32) needs { Gl } {
+    g.w = std.num.max(w, 64)
+    g.h = std.num.max(h, 64)
+    g.uh = 1080.0
+    g.uw = 1080.0 * g.w.to_f32() / g.h.to_f32()
+    // A tall or square window shows more height instead of losing its sides.
+    if g.uw < 1600.0 {
+        g.uw = 1600.0
+        g.uh = 1600.0 * g.h.to_f32() / g.w.to_f32()
+    }
+    let k = std.f32.min(1.0, TALLEST.to_f32() / g.h.to_f32())
+    g.sw = std.num.max((g.w.to_f32() * k).to_i32(), 16)
+    g.sh = std.num.max((g.h.to_f32() * k).to_i32(), 16)
+    if g.ms_fbo == 0 {
+        Gl.gen_fbo(1, mut g.ms_fbo)
+        Gl.gen_rb(1, mut g.ms_col)
+        Gl.gen_rb(1, mut g.ms_depth)
+        Gl.gen_tex(1, mut g.depth_tex)
+        g.scene = new_target()
+        g.over = new_target()
+        g.halo = new_target()
+        g.halo2 = new_target()
+    }
+    Gl.bind_rb(RB, g.ms_col)
+    Gl.rb_storage(RB, 4, 0x881A, g.sw, g.sh)
+    Gl.bind_rb(RB, g.ms_depth)
+    Gl.rb_storage(RB, 4, 0x81A6, g.sw, g.sh)
+    Gl.bind_fbo(FBO, g.ms_fbo)
+    Gl.fbo_rb(FBO, 0x8CE0, RB, g.ms_col)
+    Gl.fbo_rb(FBO, 0x8D00, RB, g.ms_depth)
+    size_target(g.over, g.sw, g.sh)
+    size_target(g.halo, g.sw / 4, g.sh / 4)
+    size_target(g.halo2, g.sw / 4, g.sh / 4)
+    size_target(g.scene, g.sw, g.sh)
+    Gl.bind_tex(TEX, g.depth_tex)
+    Gl.tex_empty(TEX, 0, 0x81A6, g.sw, g.sh, 0, 0x1902, 0x1405, .None)
+    filter(0x2600)
+    Gl.fbo_tex(FBO, 0x8D00, TEX, g.depth_tex, 0)
+}
+
+/// Opens the window and loads the sheet of sprites. `None` when there is no OpenGL 3.3.
+pub fn Gfx.open(w: i32, h: i32, hidden: bool, s: Sheet) -> Option<Gfx> needs { Sdl, Gl, std.sys.Stdio } {
+    if Sdl.init(0x2020) != 0 { return .None }
+    // OpenGL 3.3, core profile, double buffered.
+    let _ = Sdl.attr(17, 3)
+    let _ = Sdl.attr(18, 3)
+    let _ = Sdl.attr(21, 1)
+    let _ = Sdl.attr(5, 1)
+    let flags: u32 = if hidden { 0x2 + 0x8 } else { 0x2 + 0x4 + 0x20 + 0x2000 }
+    let win = Sdl.window(c"Cubedrop", 0x2FFF0000, 0x2FFF0000, w, h, flags)
+    if win == 0 { return .None }
+    if Sdl.context(win) == 0 { return .None }
+    let _ = Sdl.vsync(if hidden { 0 } else { 1 })
+
+    let lib = LIGHT_LIB.trim()
+    let none = Target { fbo: 0, tex: 0 }
+    let g = Gfx {
+        win, w, h, white: s.white, glyphs: s.glyphs.clone(), set: Layer.new(), well: Layer.new(), quads: []
+        wash: Col { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+        sprite_p: program(SPRITE_VS, "$lib\n$SPRITE_FS"), sprite_sh: program(SPRITE_VS, SPRITE_SHADOW_FS)
+        box_p: program(BOX_VS, "$lib\n$BOX_FS"), box_sh: program(BOX_VS, NOTHING_FS)
+        glow_p: program(SPRITE_VS, GLOW_FS), bright_p: program(SCREEN_VS, BRIGHT_FS), blur_p: program(SCREEN_VS, BLUR_FS)
+        final_p: program(SCREEN_VS, FINAL_FS), ui_p: program(UI_VS, UI_FS)
+        card: upload(card_mesh()), cube: upload(cube_mesh())
+        scene: none, over: none, halo: none, halo2: none
+    }
+    Gl.pixel_store(0x0CF5, 1)
+    Gl.pixel_store(0x0D05, 1)
+    Gl.gen_tex(1, mut g.sheet)
+    Gl.bind_tex(TEX, g.sheet)
+    Gl.tex_image(TEX, 0, 0x8058, SHEET_W, SHEET_H, 0, 0x1908, 0x1401, s.px)
+    filter(0x2600)
+
+    Gl.gen_tex(1, mut g.shadow_tex)
+    Gl.bind_tex(TEX, g.shadow_tex)
+    Gl.tex_empty(TEX, 0, 0x81A6, SHADOW, SHADOW, 0, 0x1902, 0x1405, .None)
+    filter(0x2601)
+    Gl.tex_param(TEX, 0x884C, 0x884E)
+    Gl.gen_fbo(1, mut g.shadow_fbo)
+    Gl.bind_fbo(FBO, g.shadow_fbo)
+    Gl.fbo_tex(FBO, 0x8D00, TEX, g.shadow_tex, 0)
+    Gl.draw_buffer(0)
+    Gl.read_buffer(0)
+
+    Gl.gen_vao(1, mut g.ui_vao)
+    Gl.bind_vao(g.ui_vao)
+    Gl.gen_buf(1, mut g.ui_buf)
+    Gl.bind_buf(ABUF, g.ui_buf)
+    for a in [(0u32, 2i32, 0u64), (1u32, 2i32, 8u64), (2u32, 4i32, 16u64)] {
+        Gl.attrib(a.0, a.1, FLOATS, 0, 32, a.2)
+        Gl.attrib_on(a.0)
+    }
+    g.resize(w, h)
+    .Some(g)
+}
+
+/// Follows the window's size.
+pub fn Gfx.fit(mut g: Gfx) needs { Sdl, Gl } {
+    let dw: i32 = g.w
+    let dh: i32 = g.h
+    Sdl.drawable(g.win, mut dw, mut dh)
+    if dw != g.w || dh != g.h { g.resize(dw, dh) }
+}
+
+// ---------------------------------------------------------------- putting things on a set
+
+/// How a sprite stands: its middle, scale and turn. The tint's alpha washes it white; `hot` makes it shine by itself.
+@derive(Copy)
+pub struct Pose { p: V3, sx: f32 = 1.0, sy: f32 = 1.0, q: Quat = NO_TURN, tint: Col = Col { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }, hot: f32 = 0.0 }
+
+pub fn Layer.put(mut l: Layer, s: Spr, o: Pose) {
+    for f in [o.p.x, o.p.y, o.p.z, s.w * o.sx / DENSITY, s.h * o.sy / DENSITY, 1.0, o.hot, o.q.x, o.q.y, o.q.z, o.q.w, s.u0, s.v0, s.u1, s.v1, o.tint.r, o.tint.g, o.tint.b, o.tint.a] { l.sprites.push(f) }
+}
+
+/// Stands a sprite with its foot at `p`. A negative `s` faces it left.
+pub fn Layer.stand(mut l: Layer, s: Spr, p: V3, k: f32) {
+    l.put(s, Pose { p: v3(p.x, p.y + s.h * std.f32.abs(k) * 0.5 / DENSITY, p.z), sx: k, sy: std.f32.abs(k) })
+}
+
+/// A box in one or two colours, made of `mat`.
+pub fn Layer.block(mut l: Layer, p: V3, size: V3, q: Quat, mat: f32, a: Col, b: Col) {
+    for f in [p.x, p.y, p.z, size.x, size.y, size.z, mat, q.x, q.y, q.z, q.w, a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a] { l.boxes.push(f) }
+}
+
+/// A box standing on `p`.
+pub fn Layer.build(mut l: Layer, p: V3, size: V3, mat: f32, a: u32, b: u32) {
+    l.block(v3(p.x, p.y + size.y * 0.5, p.z), size, NO_TURN, mat, hex(a), hex(b))
+}
+
+pub fn Layer.beam(mut l: Layer, a: V3, b: V3, thick: f32, mat: f32, c: u32, d: u32) {
+    let v = sub(b, a)
+    l.block(mix3(a, b, 0.5), v3(thick, length(v), thick), aim(v), mat, hex(c), hex(d))
+}
+
+/// A soft halo that lights nothing.
+pub fn Layer.glow(mut l: Layer, p: V3, size: f32, c: Col) {
+    for f in [p.x, p.y, p.z, size, size, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, c.r, c.g, c.b, c.a] { l.glows.push(f) }
+}
+
+/// A slanting shaft of light, brightest at the top.
+pub fn Layer.shaft(mut l: Layer, p: V3, w: f32, h: f32, lean: f32, c: Col) {
+    let q = turn(v3(0.0, 0.0, 1.0), lean)
+    for f in [p.x, p.y, p.z, w, h, 1.0, 2.0, q.x, q.y, q.z, q.w, 0.0, 1.0, 1.0, 0.0, c.r, c.g, c.b, c.a] { l.glows.push(f) }
+}
+
+/// A lamp that lights what is near it. The first sixteen count.
+pub fn Layer.lamp(mut l: Layer, p: V3, reach: f32, c: V3) {
+    if l.lamps.len() >= 64 { return }
+    for f in [p.x, p.y, p.z, reach] { l.lamps.push(f) }
+    for f in [c.x, c.y, c.z, 0.0] { l.tints.push(f) }
+}
+
+// ---------------------------------------------------------------- the frame
+
+fn draw_batch(m: GpuMesh, b: Vec<f32>) needs { Gl } {
+    if b.len() == 0 { return }
+    Gl.bind_vao(m.vao)
+    Gl.bind_buf(ABUF, m.inst)
+    Gl.data_f(ABUF, b.len().to_i64() * 4, b, 0x88E0)
+    Gl.draw_instanced(4, m.count, 0x1405, 0, (b.len() / PER).to_i32())
+}
+
+fn use_light(p: u32, l: Layer, vp: Vec<f32>, svp: Vec<f32>, time: f32) needs { Gl } {
+    Gl.use_program(p)
+    Gl.set_m4(Gl.uniform(p, c"vp"), 1, 0, vp)
+    Gl.set_m4(Gl.uniform(p, c"svp"), 1, 0, svp)
+    let m = l.mood
+    Gl.set_3(Gl.uniform(p, c"eye"), l.cam.eye.x, l.cam.eye.y, l.cam.eye.z)
+    Gl.set_1(Gl.uniform(p, c"time"), time)
+    Gl.set_1(Gl.uniform(p, c"slide"), l.slide)
+    Gl.set_3(Gl.uniform(p, c"sun"), m.sun.x, m.sun.y, m.sun.z)
+    Gl.set_3(Gl.uniform(p, c"lamp"), m.lamp.x, m.lamp.y, m.lamp.z)
+    Gl.set_3(Gl.uniform(p, c"sky"), m.sky.x, m.sky.y, m.sky.z)
+    Gl.set_3(Gl.uniform(p, c"earth"), m.earth.x, m.earth.y, m.earth.z)
+    Gl.set_4(Gl.uniform(p, c"fog"), m.fog.r, m.fog.g, m.fog.b, m.fog.a)
+    let n = (l.lamps.len() / 4).to_i32()
+    Gl.set_i(Gl.uniform(p, c"ln"), n)
+    if n > 0 {
+        Gl.set_v4(Gl.uniform(p, c"lp"), n, l.lamps)
+        Gl.set_v4(Gl.uniform(p, c"lc"), n, l.tints)
+    }
+    Gl.set_i(Gl.uniform(p, c"sheet"), 0)
+    Gl.set_i(Gl.uniform(p, c"shadow"), 1)
+}
+
+fn bind(unit: u32, tex: u32) needs { Gl } {
+    Gl.active_tex(0x84C0 + unit)
+    Gl.bind_tex(TEX, tex)
+}
+
+/// Draws one layer into the multisampled buffer: its shadows, its solids, then its light.
+fn Gfx.paint(g: Gfx, l: Layer, near: f32, far: f32) needs { Gl } {
+    let vp = m_mul(m_perspective(l.cam.fovy, l.cam.aspect, near, far), l.cam.matrix())
+    let sun = Camera.look(add(l.mid, mul(l.mood.sun, 40.0)), l.mid, 0.0, 1.0, 1.0)
+    let svp = m_mul(m_ortho(l.reach, 4.0, 80.0), sun.matrix())
+    Gl.enable(0x0B71)
+    Gl.disable(0x0BE2)
+    Gl.depth_mask(1)
+    Gl.bind_fbo(FBO, g.shadow_fbo)
+    Gl.viewport(0, 0, SHADOW, SHADOW)
+    Gl.clear(0x100)
+    bind(1, 0)
+    bind(0, g.sheet)
+    use_light(g.sprite_sh, l, svp, svp, g.time)
+    draw_batch(g.card, l.sprites)
+    use_light(g.box_sh, l, svp, svp, g.time)
+    draw_batch(g.cube, l.boxes)
+
+    Gl.bind_fbo(FBO, g.ms_fbo)
+    Gl.viewport(0, 0, g.sw, g.sh)
+    Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+    Gl.clear(0x4100)
+    bind(1, g.shadow_tex)
+    bind(0, g.sheet)
+    use_light(g.box_p, l, vp, svp, g.time)
+    draw_batch(g.cube, l.boxes)
+    use_light(g.sprite_p, l, vp, svp, g.time)
+    draw_batch(g.card, l.sprites)
+    Gl.enable(0x0BE2)
+    Gl.blend(1, 1)
+    Gl.depth_mask(0)
+    use_light(g.glow_p, l, vp, svp, g.time)
+    draw_batch(g.card, l.glows)
+    Gl.depth_mask(1)
+    Gl.disable(0x0BE2)
+    Gl.disable(0x0B71)
+}
+
+fn Gfx.keep(g: Gfx, t: Target, mask: u32) needs { Gl } {
+    Gl.bind_fbo(0x8CA8, g.ms_fbo)
+    Gl.bind_fbo(0x8CA9, t.fbo)
+    Gl.blit(0, 0, g.sw, g.sh, 0, 0, g.sw, g.sh, mask, 0x2600)
+}
+
+/// Renders everything gathered since the last frame.
+pub fn Gfx.finish(mut g: Gfx) needs { Gl } {
+    g.paint(g.set, 1.0, 140.0)
+    g.keep(g.scene, 0x4100)
+    if g.well.sprites.is_empty() && g.well.boxes.is_empty() && g.well.glows.is_empty() {
+        // Most screens have no well. Browsers can also turn a copy of a merely cleared buffer solid black.
+        Gl.bind_fbo(FBO, g.over.fbo)
+        Gl.clear_color(0.0, 0.0, 0.0, 0.0)
+        Gl.clear(0x4000)
+    } else {
+        g.paint(g.well, 20.0, 140.0)
+        g.keep(g.over, 0x4000)
+    }
+
+    Gl.bind_vao(g.ui_vao)
+    Gl.viewport(0, 0, g.sw / 4, g.sh / 4)
+    Gl.bind_fbo(FBO, g.halo.fbo)
+    Gl.use_program(g.bright_p)
+    Gl.set_i(Gl.uniform(g.bright_p, c"src"), 0)
+    Gl.set_i(Gl.uniform(g.bright_p, c"over"), 1)
+    Gl.set_2(Gl.uniform(g.bright_p, c"px"), 1.0 / g.sw.to_f32(), 1.0 / g.sh.to_f32())
+    bind(1, g.over.tex)
+    bind(0, g.scene.tex)
+    Gl.draw_arrays(4, 0, 3)
+    Gl.use_program(g.blur_p)
+    Gl.set_i(Gl.uniform(g.blur_p, c"src"), 0)
+    for k in 0..3i32 {
+        let wide = 1.0 + k.to_f32() * 1.2
+        Gl.set_2(Gl.uniform(g.blur_p, c"px"), wide * 4.0 / g.sw.to_f32(), 0.0)
+        Gl.bind_fbo(FBO, g.halo2.fbo)
+        bind(0, g.halo.tex)
+        Gl.draw_arrays(4, 0, 3)
+        Gl.set_2(Gl.uniform(g.blur_p, c"px"), 0.0, wide * 4.0 / g.sh.to_f32())
+        Gl.bind_fbo(FBO, g.halo.fbo)
+        bind(0, g.halo2.tex)
+        Gl.draw_arrays(4, 0, 3)
+    }
+
+    Gl.bind_fbo(FBO, 0)
+    Gl.viewport(0, 0, g.w, g.h)
+    let p = g.final_p
+    Gl.use_program(p)
+    Gl.set_i(Gl.uniform(p, c"src"), 0)
+    Gl.set_i(Gl.uniform(p, c"depth"), 1)
+    Gl.set_i(Gl.uniform(p, c"over"), 2)
+    Gl.set_i(Gl.uniform(p, c"bloom"), 3)
+    Gl.set_2(Gl.uniform(p, c"px"), 1.0 / g.sw.to_f32(), 1.0 / g.sh.to_f32())
+    Gl.set_1(Gl.uniform(p, c"focus"), g.focus)
+    Gl.set_1(Gl.uniform(p, c"blur"), g.blur * g.sh.to_f32() / 1080.0)
+    Gl.set_1(Gl.uniform(p, c"time"), g.time)
+    Gl.set_1(Gl.uniform(p, c"danger"), g.danger)
+    Gl.set_4(Gl.uniform(p, c"wash"), g.wash.r, g.wash.g, g.wash.b, g.wash.a)
+    bind(3, g.halo.tex)
+    bind(2, g.over.tex)
+    bind(1, g.depth_tex)
+    bind(0, g.scene.tex)
+    Gl.draw_arrays(4, 0, 3)
+
+    if g.quads.len() > 0 {
+        Gl.enable(0x0BE2)
+        Gl.blend(0x0302, 0x0303)
+        Gl.use_program(g.ui_p)
+        Gl.set_2(Gl.uniform(g.ui_p, c"size"), g.uw, g.uh)
+        Gl.set_i(Gl.uniform(g.ui_p, c"sheet"), 0)
+        bind(0, g.sheet)
+        Gl.bind_buf(ABUF, g.ui_buf)
+        Gl.data_f(ABUF, g.quads.len().to_i64() * 4, g.quads, 0x88E0)
+        Gl.draw_arrays(4, 0, (g.quads.len() / 8).to_i32())
+        Gl.disable(0x0BE2)
+    }
+    g.set.clear()
+    g.well.clear()
+    g.quads.clear()
+}
+
+/// Reads the finished frame as a binary PPM image.
+pub fn Gfx.snapshot(g: Gfx) -> Vec<u8> needs { Gl } {
+    let px: Vec<u8> = Vec.filled((g.w * g.h * 4).to_u64(), 0)
+    Gl.read_pixels(0, 0, g.w, g.h, 0x1908, 0x1401, mut px)
+    let out = std.bytes.Bytes.new()
+    out.push_str("P6\n${g.w} ${g.h}\n255\n")
+    for y in 0..g.h {
+        for x in 0..g.w {
+            let i = (((g.h - 1 - y) * g.w + x) * 4).to_u64()
+            out.push_byte(px[i])
+            out.push_byte(px[i + 1])
+            out.push_byte(px[i + 2])
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// ---------------------------------------------------------------- the interface
+
+/// Draws a sprite with its top left at `(x, y)`, stretched to `w` by `h`.
+pub fn Gfx.quad(mut g: Gfx, s: Spr, x: f32, y: f32, w: f32, h: f32, c: Col) {
+    for k in [(x, y, s.u0, s.v0), (x + w, y, s.u1, s.v0), (x + w, y + h, s.u1, s.v1), (x, y, s.u0, s.v0), (x + w, y + h, s.u1, s.v1), (x, y + h, s.u0, s.v1)] {
+        for f in [k.0, k.1, k.2, k.3, c.r, c.g, c.b, c.a] { g.quads.push(f) }
+    }
+}
+
+pub fn Gfx.icon(mut g: Gfx, s: Spr, x: f32, y: f32, k: f32) { g.quad(s, x, y, s.w * k, s.h * k, Col { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) }
+pub fn Gfx.rect(mut g: Gfx, x: f32, y: f32, w: f32, h: f32, c: Col) { let s = g.white; g.quad(s, x, y, w, h, c) }
+
+/// A board with a dark edge and a lit rim, in pixels `k` across.
+pub fn Gfx.panel(mut g: Gfx, x: f32, y: f32, w: f32, h: f32, k: f32, c: Col) {
+    let dark = Col { r: c.r * 0.22, g: c.g * 0.18, b: c.b * 0.22, a: c.a }
+    g.rect(x + k, y, w - 2.0 * k, h, dark)
+    g.rect(x, y + k, w, h - 2.0 * k, dark)
+    g.rect(x + k, y + k, w - 2.0 * k, h - 2.0 * k, Col { r: c.r * 1.45, g: c.g * 1.40, b: c.b * 1.30, a: c.a })
+    g.rect(x + 2.0 * k, y + 2.0 * k, w - 3.0 * k, h - 3.0 * k, Col { r: c.r * 0.68, g: c.g * 0.64, b: c.b * 0.66, a: c.a })
+    g.rect(x + 2.0 * k, y + 2.0 * k, w - 4.0 * k, h - 4.0 * k, c)
+}
+
+pub fn Gfx.width(g: Gfx, k: f32, s: str) -> f32 {
+    let n: f32 = 0.0
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        n += if ch > 32 && ch < 123 { g.glyphs[(ch - 32).to_u64()].w + 1.0 } else { 4.0 }
+    }
+    std.f32.max(n - 1.0, 0.0) * k
+}
+
+/// Writes a line in pixels `k` across: letters are seven of them tall.
+pub fn Gfx.text(mut g: Gfx, x: f32, y: f32, k: f32, s: str, c: Col) {
+    let pen = x
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch > 32 && ch < 123 {
+            let q = g.glyphs[(ch - 32).to_u64()]
+            g.quad(q, pen, y, q.w * k, q.h * k, c)
+            pen += (q.w + 1.0) * k
+        } else { pen += 4.0 * k }
+    }
+}
+
+/// The same with a dark edge under it, to read against anything.
+pub fn Gfx.bold(mut g: Gfx, x: f32, y: f32, k: f32, s: str, c: Col) {
+    let dark = Col { r: 0.10, g: 0.05, b: 0.07, a: c.a }
+    for d in [(-1.0f32, 0.0f32), (1.0f32, 0.0f32), (0.0f32, -1.0f32), (0.0f32, 1.0f32), (1.0f32, 1.0f32), (0.0f32, 2.0f32)] { g.text(x + d.0 * k, y + d.1 * k, k, s, dark) }
+    g.text(x, y, k, s, c)
+}
+
+pub fn Gfx.mid(mut g: Gfx, x: f32, y: f32, k: f32, s: str, c: Col) { let w = g.width(k, s); g.text(x - w * 0.5, y, k, s, c) }
+pub fn Gfx.bold_mid(mut g: Gfx, x: f32, y: f32, k: f32, s: str, c: Col) { let w = g.width(k, s); g.bold(x - w * 0.5, y, k, s, c) }
+
+/// Breaks a paragraph into centred lines no wider than `w`; returns the height used.
+pub fn Gfx.wrap(mut g: Gfx, x: f32, y: f32, w: f32, k: f32, s: str, c: Col) -> f32 {
+    let line: str = ""
+    let at = y
+    let words = s.split(" ")
+    for i in 0..=words.len() {
+        let done = i == words.len()
+        let trial: str = line.clone()
+        if !done {
+            if !trial.is_empty() { trial.push(" ") }
+            trial.push(words[i])
+        }
+        if done || (g.width(k, trial) > w && !line.is_empty()) {
+            g.mid(x, at, k, line, c)
+            at += 11.0 * k
+            if !done { line = words[i].clone() }
+        } else {
+            line = trial
+        }
+    }
+    at - y
+}

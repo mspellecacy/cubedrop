@@ -1,0 +1,271 @@
+/// What is out there: cargo, foes, places, trails, perks, buildings and bounties.
+namespace core
+
+// Cargo, as stored in the low four bits of a cell. 0 is empty.
+pub const LEAD: u8 = 1
+pub const DYNAMITE: u8 = 2
+pub const KEY: u8 = 3
+pub const SHOE: u8 = 4
+pub const GOLD: u8 = 5
+pub const GRIT: u8 = 6
+/// Dead weight: fills a row, pays nothing.
+pub const ROCK: u8 = 7
+/// Holds an item. Like rock it never matches, and opens when something blows beside it.
+pub const SUPPLY: u8 = 8
+/// Added to a cell whose cargo counts twice.
+pub const GILT: u8 = 16
+/// Flags for a crate that blows up its neighbours, or its whole row and column.
+pub const KEG: u8 = 32
+pub const ROCKET: u8 = 64
+
+pub fn cargo_name(c: u8) -> str {
+    match c {
+        1 => "LEAD"
+        2 => "DYNAMITE"
+        3 => "KEYS"
+        4 => "HORSESHOES"
+        5 => "GOLD"
+        6 => "GRIT"
+        _ => "ROCK"
+    }
+}
+
+// ---------------------------------------------------------------- foes
+
+pub const FOES: u8 = 14
+pub const FIRST_BOSS: u8 = 10
+pub const BOULDER: u8 = 14
+pub const STRONGBOX: u8 = 15
+
+/// What a foe does to the well when its blow lands.
+@derive(Copy, Eq)
+pub enum Trick {
+    Nothing
+    /// Rows of rock rise from below.
+    Rocks
+    /// Takes gold.
+    Rob
+    /// Hides the well.
+    Dust
+    /// Pieces bolt.
+    Spook
+    /// Cargo turns to rock.
+    Venom
+    /// Rows slide sideways.
+    Buck
+}
+
+pub struct Kind { name: str, hp: i32, every: f32, shove: f32, weak: u8, trick: Trick, pay: i32 }
+
+pub fn kind(id: u8) -> Kind {
+    match id {
+        0 => Kind { name: "COYOTE", hp: 7, every: 6.5, shove: 7.0, weak: LEAD, trick: .Nothing, pay: 2 }
+        1 => Kind { name: "RATTLESNAKE", hp: 6, every: 7.5, shove: 5.0, weak: LEAD, trick: .Venom, pay: 2 }
+        2 => Kind { name: "BANDIT", hp: 9, every: 7.0, shove: 7.0, weak: DYNAMITE, trick: .Rob, pay: 4 }
+        3 => Kind { name: "BUZZARD", hp: 7, every: 6.0, shove: 5.0, weak: LEAD, trick: .Dust, pay: 2 }
+        4 => Kind { name: "CLAIM JUMPER", hp: 11, every: 8.0, shove: 7.0, weak: DYNAMITE, trick: .Rocks, pay: 4 }
+        5 => Kind { name: "DESPERADO", hp: 12, every: 7.0, shove: 9.0, weak: LEAD, trick: .Spook, pay: 5 }
+        6 => Kind { name: "BONE RIDER", hp: 11, every: 7.0, shove: 7.0, weak: DYNAMITE, trick: .Venom, pay: 4 }
+        7 => Kind { name: "RESTLESS SPIRIT", hp: 10, every: 7.5, shove: 6.0, weak: LEAD, trick: .Dust, pay: 4 }
+        8 => Kind { name: "GRIZZLY", hp: 16, every: 9.0, shove: 14.0, weak: DYNAMITE, trick: .Nothing, pay: 6 }
+        9 => Kind { name: "TIMBER WOLF", hp: 10, every: 5.0, shove: 6.0, weak: LEAD, trick: .Spook, pay: 4 }
+        10 => Kind { name: "MAD DOG MULLIGAN", hp: 30, every: 7.5, shove: 9.0, weak: DYNAMITE, trick: .Rob, pay: 20 }
+        11 => Kind { name: "THE IRON MULE", hp: 36, every: 8.0, shove: 10.0, weak: DYNAMITE, trick: .Buck, pay: 28 }
+        12 => Kind { name: "THE UNDERTAKER", hp: 40, every: 8.0, shove: 9.0, weak: LEAD, trick: .Venom, pay: 36 }
+        13 => Kind { name: "OLD AVALANCHE", hp: 48, every: 8.5, shove: 12.0, weak: DYNAMITE, trick: .Rocks, pay: 50 }
+        14 => Kind { name: "ROCKFALL", hp: 8, every: 0.0, shove: 0.0, weak: DYNAMITE, trick: .Nothing, pay: 1 }
+        _ => Kind { name: "STRONGBOX", hp: 5, every: 0.0, shove: 0.0, weak: KEY, trick: .Nothing, pay: 3 }
+    }
+}
+
+/// Bosses know more than one trick.
+pub fn trick_of(id: u8, turn: i32) -> Trick {
+    match id {
+        10 => if turn % 2 == 0 { .Rob } else { .Spook }
+        11 => if turn % 2 == 0 { .Buck } else { .Rocks }
+        12 => match turn % 3 { 0 => .Venom, 1 => .Dust, _ => .Rocks }
+        13 => match turn % 3 { 0 => .Rocks, 1 => .Buck, _ => .Spook }
+        _ => kind(id).trick
+    }
+}
+
+pub fn trick_name(t: Trick) -> str {
+    match t {
+        .Nothing => "SHOVE"
+        .Rocks => "ROCKSLIDE"
+        .Rob => "STICK-UP"
+        .Dust => "DUST"
+        .Spook => "SPOOK"
+        .Venom => "VENOM"
+        .Buck => "BUCK"
+    }
+}
+
+// ---------------------------------------------------------------- places
+
+pub const ZONES: i32 = 4
+/// Meetings in each place; the last is its boss.
+pub const LEG: i32 = 8
+
+pub fn zone_name(z: i32) -> str {
+    match z % ZONES {
+        0 => "DUSTY FLATS"
+        1 => "RED CANYON"
+        2 => "THE BONEYARD"
+        _ => "WIDOW'S PASS"
+    }
+}
+
+pub fn locals(z: i32) -> [u8; 4] {
+    match z % ZONES {
+        0 => [0, 1, 2, 0]
+        1 => [3, 4, 2, 1]
+        2 => [6, 7, 5, 6]
+        _ => [8, 9, 5, 9]
+    }
+}
+
+// ---------------------------------------------------------------- trails
+
+pub const TRAILS: u8 = 7
+
+pub struct Trail { name: str, good: str, bad: str }
+
+pub fn trail(id: u8) -> Trail {
+    match id {
+        0 => Trail { name: "THE OLD ROAD", good: "NOTHING ODD ABOUT IT", bad: "" }
+        1 => Trail { name: "HIGH NOON", good: "GOLD COUNTS DOUBLE", bad: "FOES STRIKE FASTER" }
+        2 => Trail { name: "GOLD RUSH", good: "TWICE THE GOLD CRATES", bad: "NO HORSESHOES" }
+        3 => Trail { name: "STAMPEDE", good: "GRIT PUSHES HARDER", bad: "CRATES FALL FAST" }
+        4 => Trail { name: "POWDER TRAIL", good: "TWICE THE DYNAMITE", bad: "FEWER KEYS" }
+        5 => Trail { name: "ROCKY GROUND", good: "START WITH A PERK", bad: "START ON 4 ROWS OF ROCK" }
+        _ => Trail { name: "OUTLAW COUNTRY", good: "FOES PAY DOUBLE", bad: "FOES ARE TOUGHER" }
+    }
+}
+
+// ---------------------------------------------------------------- perks
+
+pub const PERKS: u8 = 14
+pub const SILVER: u8 = 0
+pub const SHORT_FUSE: u8 = 1
+pub const SKELETON_KEY: u8 = 2
+pub const MIDAS: u8 = 3
+pub const PROSPECTOR: u8 = 4
+pub const SNAKE_OIL: u8 = 5
+pub const FAN_HAMMER: u8 = 6
+pub const POWDER_KEG: u8 = 7
+pub const TIN_STAR: u8 = 8
+pub const LONG_COAT: u8 = 9
+pub const DEAD_EYE: u8 = 10
+pub const LONG_NOON: u8 = 11
+pub const WINDFALL: u8 = 12
+pub const PONY: u8 = 13
+
+pub struct Perk { name: str, text: str, most: i32 }
+
+pub fn perk(id: u8) -> Perk {
+    match id {
+        0 => Perk { name: "SILVER BULLETS", text: "Lead hits 40% harder", most: 3 }
+        1 => Perk { name: "SHORT FUSE", text: "Dynamite hits 40% harder", most: 3 }
+        2 => Perk { name: "SKELETON KEY", text: "Keys count double", most: 1 }
+        3 => Perk { name: "MIDAS CRATES", text: "Every 6th piece is gilded. Gilded cargo counts twice", most: 3 }
+        4 => Perk { name: "PROSPECTOR", text: "Gold crates pay 50% more", most: 3 }
+        5 => Perk { name: "SNAKE OIL", text: "Grit pushes 50% further", most: 3 }
+        6 => Perk { name: "FAN THE HAMMER", text: "Every link in a chain adds 30% more", most: 3 }
+        7 => Perk { name: "POWDER KEG", text: "Far more pieces carry a keg", most: 2 }
+        8 => Perk { name: "TIN STAR", text: "Meet every foe with 5 more shield", most: 3 }
+        9 => Perk { name: "LONG COAT", text: "Foes shove you 25% less", most: 2 }
+        10 => Perk { name: "DEAD EYE", text: "The first hit on every foe does triple", most: 1 }
+        11 => Perk { name: "LONG NOON", text: "High Noon lasts 4 seconds longer", most: 2 }
+        12 => Perk { name: "WINDFALL", text: "Beaten foes drop twice as many crates", most: 2 }
+        _ => Perk { name: "PONY EXPRESS", text: "Supply crates turn up far more often", most: 2 }
+    }
+}
+
+// ---------------------------------------------------------------- items
+
+pub const ITEMS: u8 = 8
+pub const NO_ITEM: u8 = 255
+pub const TNT: u8 = 0
+pub const POSTER: u8 = 1
+pub const GATLING: u8 = 2
+pub const COFFEE: u8 = 3
+pub const LASSO: u8 = 4
+pub const FIREWORKS: u8 = 5
+pub const WATCH: u8 = 6
+pub const IRON: u8 = 7
+/// Kinds that turn up before there is a town. Each new building adds one until there are no more.
+pub const FIRST_ITEMS: u64 = 4
+
+pub struct Item { name: str, text: str }
+
+pub fn item(id: u8) -> Item {
+    match id {
+        0 => Item { name: "TNT", text: "Blows up the bottom three rows" }
+        1 => Item { name: "WANTED POSTER", text: "Blows up every crate of the commonest kind" }
+        2 => Item { name: "GATLING GUN", text: "Tears into the foe, or opens a strongbox" }
+        3 => Item { name: "HOT COFFEE", text: "Wins back a lot of ground, and 10 shield" }
+        4 => Item { name: "LASSO", text: "Ropes the foe for 12 seconds" }
+        5 => Item { name: "FIREWORKS", text: "Sets off three rockets in the shaft" }
+        6 => Item { name: "POCKET WATCH", text: "High Noon, right now" }
+        _ => Item { name: "BRANDING IRON", text: "Turns the rarest kind of crate into the commonest" }
+    }
+}
+
+// ---------------------------------------------------------------- town
+
+/// Buildings to raise. The last is the railway station, and the end of a frontier.
+pub const TOWN: u8 = 8
+pub const TOP_LEVEL: u8 = 8
+/// Upgrades: one for each cargo, then grace.
+pub const TRADES: u64 = 7
+pub const GRACE: u64 = 6
+
+pub struct Place { name: str, owner: str, trade: str, line: str }
+
+/// Building `i` sells upgrade `i`; the station sells nothing.
+pub fn place(i: u8) -> Place {
+    match i {
+        0 => Place { name: "GUNSMITH", owner: "Ida Flint", trade: "Lead +20%", line: "Aim for the hat. Folks panic when they lose a good hat." }
+        1 => Place { name: "MINE OFFICE", owner: "Boom Kowalski", trade: "Dynamite +20%", line: "I still have nine fingers. That's a fine average." }
+        2 => Place { name: "LOCKSMITH", owner: "Silas Pinn", trade: "Keys +20%", line: "I never ask whose box it is. That's called manners." }
+        3 => Place { name: "SMITHY", owner: "Big Marguerite", trade: "Horseshoes +20%", line: "Hang it points up, or all the luck runs out." }
+        4 => Place { name: "BANK", owner: "Mr. Pettibone", trade: "Gold +20%", line: "Your money is safe. I sit on it personally." }
+        5 => Place { name: "SALOON", owner: "Dolores Vane", trade: "Grit +20%", line: "First one's free. The second costs you the piano." }
+        6 => Place { name: "CHAPEL", owner: "Reverend Ash", trade: "Set out with 5 shield", line: "I'll pray for you. Out loud, so you can hear it coming." }
+        _ => Place { name: "RAILWAY STATION", owner: "The 3:10", trade: "", line: "All aboard." }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Task { Beat, Open, Crates, Blasts, Veins, Reach, Chain, Boss, Purse }
+
+@derive(Copy)
+pub struct Bounty { task: Task, n: i32, what: u8 = 0 }
+
+pub fn bounties(rank: i32) -> [Bounty; 3] {
+    match rank {
+        0 => [Bounty { task: .Crates, n: 150 }, Bounty { task: .Beat, n: 3 }, Bounty { task: .Reach, n: 60 }]
+        1 => [Bounty { task: .Beat, n: 15 }, Bounty { task: .Open, n: 2 }, Bounty { task: .Chain, n: 4 }]
+        2 => [Bounty { task: .Boss, n: 1, what: 10 }, Bounty { task: .Reach, n: 180 }, Bounty { task: .Blasts, n: 25 }]
+        3 => [Bounty { task: .Veins, n: 400 }, Bounty { task: .Crates, n: 3000 }, Bounty { task: .Open, n: 6 }]
+        4 => [Bounty { task: .Purse, n: 500 }, Bounty { task: .Chain, n: 7 }, Bounty { task: .Reach, n: 230 }]
+        5 => [Bounty { task: .Boss, n: 1, what: 11 }, Bounty { task: .Blasts, n: 120 }, Bounty { task: .Beat, n: 60 }]
+        6 => [Bounty { task: .Boss, n: 1, what: 12 }, Bounty { task: .Crates, n: 9000 }, Bounty { task: .Open, n: 16 }]
+        _ => [Bounty { task: .Boss, n: 1, what: 13 }, Bounty { task: .Chain, n: 9 }, Bounty { task: .Purse, n: 1500 }]
+    }
+}
+
+pub fn bounty_text(b: Bounty) -> str {
+    match b.task {
+        .Beat => "Beat ${b.n} foes"
+        .Open => "Open ${b.n} strongboxes"
+        .Crates => "Blow up ${b.n} crates"
+        .Blasts => if b.n == 1 { "Blow up $BIG crates at once" } else { "Blow up $BIG at once, ${b.n} times" }
+        .Veins => "Match ${b.n} groups"
+        .Reach => "Ride ${b.n} yards in one go"
+        .Chain => "Set off a chain of ${b.n}"
+        .Boss => "Beat ${kind(b.what).name}"
+        .Purse => "Earn ${b.n} gold in one ride"
+    }
+}

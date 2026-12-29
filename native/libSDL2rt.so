@@ -1,0 +1,2 @@
+/* Resolves the SDL2 runtime library without needing libsdl2-dev. */
+INPUT(-l:libSDL2-2.0.so.0)

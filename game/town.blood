@@ -1,0 +1,342 @@
+/// The title, the town, and the choice of trail.
+namespace game
+
+/// Where each stop along the street stands: 0 is the trailhead, then the eight lots.
+fn lot_x(i: i32) -> f32 { i.to_f32() * 8.0 }
+
+// ---------------------------------------------------------------- title
+
+const NAME: str = "CUBEDROP"
+
+fn App.play_title(mut a: App, mut g: gfx.Gfx) {
+    let k = look(1)
+    let mood = k.mood
+    mood.lamp = gfx.mul(mood.lamp, 0.55)
+    mood.sky = gfx.lit(0x7060C0, 0.55)
+    a.weather(mood, 0x2C2468, 0xFF8848)
+    a.bounds = [-9000.0]
+    a.scroll = 40.0
+    a.move_bits()
+    a.seat(mut g, 0.0, 3.3, 25.0)
+    a.draw_land(mut g)
+    // The camp.
+    let f = gfx.v3(1.2, 0.0, 0.4)
+    let flick = 1.0 + gfx.sin(a.t * 11.0) * 0.10 + gfx.sin(a.t * 17.0) * 0.07
+    g.set.stand(a.art.props[if (a.t * 7.0).to_i32() % 2 == 0 { FIRE_A } else { FIRE_B }], f, 1.0)
+    g.set.glow(gfx.v3(1.2, 0.9, 0.7), 5.5 * flick, gfx.fade(gfx.hex(0xFF8030), 0.62))
+    g.set.lamp(gfx.v3(1.2, 1.3, 1.2), 11.0, gfx.lit(0xFF9040, 5.0 * flick))
+    if a.dt > 0.0 && a.rnd() < 0.22 { a.burst(gfx.v3(1.2, 1.0, 0.5), 1, 0.9, gfx.hex(0xFF9040), 0.28, 2, false); let n = a.bits.len(); a.bits[n - 1].fall = -2.2; a.bits[n - 1].life = 1.6; a.bits[n - 1].max = 1.6 }
+    g.set.stand(a.art.hero[6 + (a.t * 1.3).to_u64() % 2], gfx.v3(-1.4, 0.0, 0.0), 1.0)
+    g.set.stand(a.art.props[BARREL], gfx.v3(3.4, 0.0, -0.8), 1.0)
+    g.set.stand(a.art.props[BARREL], gfx.v3(4.5, 0.0, -0.3), 1.0)
+    g.set.stand(a.art.props[WHEEL], gfx.v3(-4.6, 0.0, -1.2), 1.3)
+    g.set.stand(a.art.props[SKULL], gfx.v3(-3.2, 0.0, 1.4), 1.0)
+    // The name, in crates.
+    let size: f32 = 0.355
+    let total: f32 = 0.0
+    for i in 0..NAME.len() { total += gfx.letter(NAME.byte(i)).len().to_f32() + 1.0 }
+    let pen = -(total - 1.0) * 0.5
+    for i in 0..NAME.len() {
+        let cols = gfx.letter(NAME.byte(i))
+        let cargo = (i % 6 + 1).to_u8()
+        let fall = gfx.unit(a.t * 1.5 - 0.4 - i.to_f32() * 0.16)
+        let y0 = (1.0 - fall * fall) * 9.0 + (if fall >= 1.0 { gfx.sin(a.t * 1.6 + i.to_f32() * 0.7) * 0.06 } else { 0.0 })
+        for x in 0..cols.len() {
+            for y in 0..7i32 {
+                if (cols[x].to_i32() >> y) & 1 == 1 {
+                    let p = gfx.v3((pen + x.to_f32()) * size, 7.55 - y.to_f32() * size + y0, -1.0)
+                    let c = cargo_colour(cargo)
+                    g.set.block(p, gfx.v3(size * 0.96, size * 0.96, 0.8), gfx.NO_TURN, gfx.CRATE, gfx.hex(gfx.tone(c, 1.12)), gfx.hex(c))
+                }
+            }
+        }
+        pen += cols.len().to_f32() + 1.0
+    }
+    g.set.lamp(gfx.v3(-4.0, 7.6, 3.0), 10.0, gfx.lit(0xFFD8A0, 1.9))
+    g.set.lamp(gfx.v3(4.0, 7.6, 3.0), 10.0, gfx.lit(0xFFD8A0, 1.9))
+    a.draw_bits(mut g)
+    let cx = g.uw * 0.5
+    g.bold_mid(cx, 430.0, 4.0, "YOU MUST BUILD A TOWN", gfx.ink(PAPER))
+    if gfx.sin(a.t * 4.0) > -0.6 { g.bold_mid(cx, g.uh - 130.0, 4.0, "PRESS ENTER", gfx.ink(AMBER)) }
+    g.bold_mid(cx, g.uh - 60.0, 2.5, HINTS, gfx.ink(0xC8A890))
+    a.mix.song = audio.CAMP
+    if a.hands.escape && LEAVES { a.quit = true }
+    if a.hands.k.confirm && !a.moving {
+        a.mix.play(audio.GUN, 1.0, 0.9, 0.5)
+        a.flash = 0.8
+        a.flash_c = 0xFFF0D0
+        // The first time, there is no town to look at yet.
+        if a.save.rides == 0 { a.set_out(0) } else { a.go(.Town) }
+    }
+}
+
+// ---------------------------------------------------------------- town
+
+fn App.play_town(mut a: App, mut g: gfx.Gfx) {
+    a.weather(dusk(), 0x34307C, 0xFF9C6C)
+    a.move_bits()
+    let showing = a.raising >= 0.0
+    if showing { a.raise_building() } else {
+        if a.home is .Some(_) {
+            a.home_t += a.dt
+            if (a.hands.k.confirm || a.hands.escape) && a.home_t > 0.6 { a.home = .None; a.sel = 0; a.mix.play(audio.BLIP, 1.0, 0.8, 0.5) }
+        } else { a.choose_stop() }
+    }
+    let want = lot_x(a.sel)
+    let was = a.town_x
+    a.town_x += std.f32.clamp((want - a.town_x) * gfx.unit(a.dt * 4.5), -14.0 * a.dt, 14.0 * a.dt)
+    a.walk += std.f32.abs(a.town_x - was)
+
+    a.seat(mut g, 0.0, 2.5, 25.0)
+    let x0 = a.town_x
+    a.scroll = x0
+    g.set.slide = x0
+    draw_sky(mut g.set, a.top, a.low, true)
+    g.set.build(gfx.v3(0.0, -1.0, 0.6), gfx.v3(60.0, 1.0, 6.4), gfx.SAND, 0xC89464, 0xA87450)
+    g.set.build(gfx.v3(0.0, -1.0, -13.0), gfx.v3(80.0, 1.10, 21.0), gfx.SAND, 0xA87C58, 0x8C7048)
+    g.set.build(gfx.v3(0.0, -1.6, 7.6), gfx.v3(60.0, 1.35, 7.8), gfx.SAND, 0x9C6C50, 0x7C5C40)
+    g.set.build(gfx.v3(0.0, -1.0, -58.0), gfx.v3(200.0, 1.6, 70.0), gfx.SAND, 0x8C5C58, 0x6C4850)
+    for n in -5..16i32 {
+        let h = 5.0 + gfx.hash(n, 71) * 8.0
+        let x = n.to_f32() * 11.0 + gfx.hash(n, 72) * 5.0 - x0 * 1.0
+        let c = gfx.hex(0xB05C50)
+        c.a = gfx.hash(n, 73) * 0.9
+        g.set.block(gfx.v3(x, h * 0.5, -44.0), gfx.v3(7.0, h, 5.0), gfx.NO_TURN, gfx.STONE, c, gfx.hex(0x6C3848))
+        g.set.block(gfx.v3(x + 1.0, h * 0.5 + h * 0.3, -44.0), gfx.v3(5.0, h, 4.4), gfx.NO_TURN, gfx.STONE, c, gfx.hex(0x6C3848))
+    }
+    for i in 0..5i32 { g.set.put(a.art.props[CLOUD], gfx.Pose { p: gfx.v3(-40.0 + i.to_f32() * 19.0 + a.t * 0.4 - x0 * 0.2, 19.0 + gfx.hash(i, 3) * 6.0, -80.0), sx: 3.0, sy: 1.8, tint: gfx.Col { r: 1.0, g: 0.55, b: 0.50, a: 0.0 } }) }
+    g.set.glow(gfx.v3(-20.0 - x0 * 0.1, 9.0, -88.0), 36.0, gfx.fade(gfx.hex(0xFF8848), 0.9))
+    g.set.glow(gfx.v3(-20.0 - x0 * 0.1, 9.0, -88.0), 8.0, gfx.fade(gfx.hex(0xFFE0B0), 2.0))
+
+    // The trailhead: an arch, a hitching rail and a signpost.
+    let t0 = lot_x(0) - x0
+    for s in [-2.4f32, 2.4f32] { g.set.build(gfx.v3(t0 + s, 0.0, -3.4), gfx.v3(0.4, 5.0, 0.4), gfx.PLANK, 0x9C6C48, 0x7C5038) }
+    g.set.build(gfx.v3(t0, 4.5, -3.4), gfx.v3(6.6, 0.9, 0.35), gfx.SIDING, 0xB07C50, 0x8C5C3C)
+    g.set.put(a.art.props[SKULL], gfx.Pose { p: gfx.v3(t0, 5.5, -3.1), sx: 1.3, sy: 1.3 })
+    g.set.build(gfx.v3(t0 - 4.4, 0.0, -2.2), gfx.v3(0.18, 1.1, 0.18), gfx.PLANK, 0x9C6C48, 0x7C5038)
+    g.set.build(gfx.v3(t0 - 2.8, 0.0, -2.2), gfx.v3(0.18, 1.1, 0.18), gfx.PLANK, 0x9C6C48, 0x7C5038)
+    g.set.build(gfx.v3(t0 - 3.6, 0.9, -2.2), gfx.v3(2.0, 0.16, 0.16), gfx.SIDING, 0x9C6C48, 0x7C5038)
+    g.set.stand(a.art.props[CACTUS], gfx.v3(t0 - 5.4, 0.1, -4.4), 1.2)
+    g.set.stand(a.art.props[LANTERN], gfx.v3(t0 + 2.4, 2.6, -3.0), 0.9)
+    g.set.glow(gfx.v3(t0 + 2.4, 3.1, -2.8), 2.6, gfx.fade(gfx.hex(0xFFA040), 0.5))
+    g.set.lamp(gfx.v3(t0 + 1.6, 2.8, -1.8), 7.0, gfx.lit(0xFFA850, 2.2))
+
+    // The street, nearest lots first so their lamps win.
+    let order: Vec<i32> = []
+    for d in 0..9i32 { for s in [-1i32, 1i32] { let i = a.sel + d * s; if i >= 1 && i <= core.TOWN.to_i32() && !order.contains(i) { order.push(i) } } }
+    for i in order {
+        let x = lot_x(i) - x0
+        if std.f32.abs(x) > 19.0 { continue }
+        let id = (i - 1).to_u8()
+        let p = gfx.v3(x, 0.1, -4.4)
+        let fresh = showing && i == a.save.rank
+        if i <= a.save.rank {
+            let up = if fresh { gfx.spring(gfx.unit((a.raising - 0.7) * 0.9)) } else { 1.0 }
+            if fresh && a.raising < 0.7 { plot(mut g.set, a.art, p, true) } else { house(mut g.set, a.art, p, id, up, true, a.t) }
+            if id == 7 {
+                for r in [-0.6f32, 0.6f32] { g.set.build(gfx.v3(x, 0.0, 0.4 + r), gfx.v3(40.0, 0.12, 0.14), gfx.METAL, 0x9CA0B0, 0x7C8090) }
+                for s in 0..24i32 { g.set.build(gfx.v3(x - 18.0 + s.to_f32() * 1.5, -0.02, 0.4), gfx.v3(0.4, 0.08, 2.0), gfx.PLANK, 0x6C4838, 0x5C3C30) }
+                if up >= 0.95 { let k = if fresh { gfx.ease((a.raising - 2.0) * 0.5) } else { 1.0 }; train(mut g.set, a.art, gfx.v3(x + 1.0 + (1.0 - k) * 26.0, 0.0, 0.4), a.t) }
+            } else { if up >= 0.95 { g.set.stand(a.art.folk[id.to_u64() * 2 + ((a.t * 1.6 + i.to_f32() * 0.37).to_u64() % 2)], gfx.v3(x + 1.9, 0.0, -1.3), -1.0) } }
+        } else { plot(mut g.set, a.art, p, i == a.save.rank + 1) }
+        g.set.stand(a.art.props[if i % 2 == 0 { BUSH } else { BARREL }], gfx.v3(x + 4.0, 0.0, -3.4), 1.0)
+    }
+    for n in 0..12i32 { let x = n.to_f32() * 7.0 - 8.0 - x0 + gfx.hash(n, 1) * 3.0; g.set.stand(a.art.props[if n % 3 == 0 { PEBBLES } else { DRY_TUFT }], gfx.v3(x, -0.25, 5.2 + gfx.hash(n, 2) * 1.6), 1.3) }
+    for i in 0..18i32 { let k = 0.5 + 0.5 * gfx.sin(a.t * 1.3 + i.to_f32() * 4.0); g.set.glow(gfx.v3(gfx.hash(i, 1) * 22.0 - 11.0 + gfx.sin(a.t * 0.3 + i.to_f32()), 0.6 + gfx.hash(i, 2) * 4.0, 3.0 - gfx.hash(i, 3) * 6.0), 0.24, gfx.fade(gfx.hex(0xFFC070), k * 0.7)) }
+    // The rider walks to whatever is chosen.
+    let away = want - a.town_x
+    let moving = std.f32.abs(away) > 0.12
+    let frame: u64 = if moving { (a.walk * 2.2).to_u64() % 6 } else { 6 + (a.t * 1.6).to_u64() % 2 }
+    g.set.stand(a.art.hero[frame], gfx.v3(-1.3, 0.0, 1.9), if away < -0.12 { -1.0 } else { 1.0 })
+    a.draw_bits(mut g)
+    a.draw_town_words(mut g)
+    a.draw_pops(mut g)
+}
+
+fn App.raise_building(mut a: App) {
+    let was = a.raising
+    a.raising += a.dt
+    let t = a.raising
+    for k in 0..6i32 {
+        let at = 0.75 + k.to_f32() * 0.17
+        if was < at && t >= at {
+            a.mix.play(audio.HAMMER, 0.9 + a.rnd() * 0.3, 0.9, 0.5)
+            a.shake = 0.35
+            a.burst(gfx.v3(a.rnd() * 6.0 - 3.0, 0.4, -2.0), 9, 3.2, gfx.hex(0xD0A880), 2.2, 1, false)
+        }
+    }
+    if was < 1.9 && t >= 1.9 { a.mix.play(audio.FANFARE, 1.0, 1.0, 0.5); a.burst(gfx.v3(0.0, 4.0, -1.0), 40, 7.0, gfx.hex(0xFFD070), 0.9, 2, false); if a.save.rank == core.TOWN.to_i32() { a.mix.play(audio.STEAM, 1.0, 0.9, 0.5) } }
+    let long: f32 = if a.save.rank == core.TOWN.to_i32() { 6.5 } else { 4.2 }
+    if t > long || (t > 2.2 && a.hands.k.confirm) { a.raising = -1.0; a.hands.k.confirm = false }
+}
+
+fn App.choose_stop(mut a: App) {
+    let last = core.TOWN.to_i32()
+    if a.hands.k.left_hit && a.sel > 0 { a.sel -= 1; a.mix.play(audio.BLIP, 1.0, 0.7, 0.5) }
+    if a.hands.k.right_hit && a.sel < last { a.sel += 1; a.mix.play(audio.BLIP, 1.1, 0.7, 0.5) }
+    if a.hands.escape { a.go(.Title) }
+    if !a.hands.k.confirm || a.moving { return }
+    if a.sel == 0 {
+        a.mix.play(audio.LATCH, 1.0, 0.8, 0.5)
+        a.trails = core.trails(a.save, a.rng.next())
+        if a.trails.len() > 1 { a.go(.Trails) } else { a.set_out(0) }
+        return
+    }
+    let id = (a.sel - 1).to_u8()
+    if id == core.TOWN - 1 {
+        if core.move_on(mut a.save) { a.dirty = true; a.mix.play(audio.STEAM, 1.0, 1.0, 0.5); a.go(.Town) } else { a.mix.play(audio.THUD, 1.0, 0.8, 0.5) }
+        return
+    }
+    if core.buy(mut a.save, id) {
+        a.dirty = true
+        a.mix.play(audio.COIN, 0.8, 0.9, 0.5)
+        a.mix.play(audio.HAMMER, 1.2, 0.7, 0.5)
+        a.pop(gfx.v3(1.8, 3.4, -1.3), false, core.place(id).trade, 0xA0E870, 4.0)
+        a.burst(gfx.v3(1.9, 1.6, -1.0), 16, 4.0, gfx.hex(cargo_colour(std.num.min(id + 1, 6))), 0.8, 2, false)
+    } else { a.mix.play(audio.THUD, 1.0, 0.8, 0.5) }
+}
+
+fn App.draw_town_words(a: App, mut g: gfx.Gfx) {
+    let cx = g.uw * 0.5
+    let dark = gfx.ink(0x4C1C1C)
+    let soft = gfx.ink(0x5C3C30)
+    g.icon(a.art.icons[core.GOLD.to_u64()], 32.0, 26.0, 4.0)
+    g.bold(104.0, 42.0, 5.0, "${a.save.gold}", gfx.ink(AMBER))
+    if a.save.frontier > 0 { g.bold(38.0, 104.0, 2.5, "FRONTIER ${a.save.frontier + 1}", gfx.ink(0xE8C890)) }
+    if a.raising >= 0.0 {
+        if a.raising > 1.9 {
+            let p = core.place((a.save.rank - 1).to_u8())
+            g.bold_mid(cx, 150.0, 7.0, p.name, gfx.ink(PAPER))
+            g.bold_mid(cx, 222.0, 3.5, if a.save.rank == core.TOWN.to_i32() { "The railway has come. The town is built." } else { "${p.owner} moves in" }, gfx.ink(AMBER))
+            let new = core.FIRST_ITEMS + a.save.rank.to_u64() - 1
+            if a.save.frontier == 0 && new < core.ITEMS.to_u64() {
+                let what = core.item(new.to_u8())
+                g.rect(cx - 400.0, 262.0, 800.0, 146.0, gfx.fade(gfx.ink(0x180C14), 0.72))
+                g.icon(a.art.items[new], cx - 32.0, 270.0, 4.0)
+                g.bold_mid(cx, 346.0, 3.0, "New in supply crates: ${what.name}", gfx.ink(PAPER))
+                g.bold_mid(cx, 380.0, 2.5, what.text, gfx.ink(0xE8C890))
+            }
+        }
+        return
+    }
+    if a.home is .Some(h) { a.draw_home(mut g, h); return }
+    if !core.finished(a.save) {
+        let next = core.place(a.save.rank.to_u8())
+        g.bold(g.uw - 560.0, 34.0, 3.0, "TO BUILD THE ${next.name}", gfx.ink(0xE8C890))
+        a.draw_bounties(mut g, g.uw - 560.0, 72.0, a.save.done)
+    }
+    // The board at the bottom says what's here.
+    let w: f32 = 980.0
+    let x = cx - w * 0.5
+    let y = g.uh - 246.0
+    g.panel(x, y, w, 204.0, 5.0, gfx.ink(0xE8CC98))
+    let blink = gfx.ink(0xA03028)
+    if a.sel == 0 {
+        g.mid(cx, y + 28.0, 5.0, "THE TRAIL WEST", dark)
+        g.mid(cx, y + 84.0, 3.0, "Best ride: ${a.save.best} yards", soft)
+        g.mid(cx, y + 138.0, 4.0, "ENTER TO RIDE OUT", blink)
+    } else {
+        let id = (a.sel - 1).to_u8()
+        let p = core.place(id)
+        if a.sel > a.save.rank {
+            g.mid(cx, y + 44.0, 5.0, if a.sel == a.save.rank + 1 { p.name } else { "EMPTY LOT" }, dark)
+            g.mid(cx, y + 112.0, 3.0, if a.sel == a.save.rank + 1 { "Finish the three bounties to build this" } else { "Nobody lives here yet" }, soft)
+        } else {
+            if id == core.TOWN - 1 {
+                g.mid(cx, y + 26.0, 5.0, p.name, dark)
+                let _ = g.wrap(cx, y + 78.0, w - 90.0, 3.0, "Ride the 3:10 to a new frontier. Wilder foes, an empty lot, and your best upgrade comes along.", soft)
+                g.mid(cx, y + 158.0, 3.0, "ENTER TO MOVE ON", blink)
+            } else {
+                let level = a.save.levels[id.to_u64()]
+                g.text(x + 36.0, y + 26.0, 4.0, p.name, dark)
+                g.text(x + 36.0, y + 64.0, 2.5, p.owner, soft)
+                let price = core.price(a.save, id)
+                let full = level >= core.TOP_LEVEL
+                for i in 0..core.TOP_LEVEL { g.rect(x + w - 292.0 + i.to_f32() * 32.0, y + 30.0, 24.0, 24.0, gfx.ink(0x4C1C1C)); g.rect(x + w - 288.0 + i.to_f32() * 32.0, y + 34.0, 16.0, 16.0, gfx.ink(if i < level { 0x5CA840 } else { 0xB89C78 })) }
+                g.mid(cx, y + 100.0, 2.5, "\"${p.line}\"", soft)
+                let can = a.save.gold >= price
+                g.mid(cx, y + 146.0, 3.5, if full { "${p.trade}. Nothing left to teach you." } else { if can { "ENTER: ${p.trade} for $price gold" } else { "${p.trade} for $price gold" } }, if can && !full { blink } else { gfx.ink(0x8C7460) })
+            }
+        }
+    }
+    if a.sel > 0 { g.bold(x - 50.0, y + 84.0, 6.0, "<", gfx.ink(AMBER)) }
+    if a.sel < core.TOWN.to_i32() { g.bold(x + w + 24.0, y + 84.0, 6.0, ">", gfx.ink(AMBER)) }
+}
+
+/// What the last ride came to.
+fn App.draw_home(a: App, mut g: gfx.Gfx, h: Homecoming) {
+    let cx = g.uw * 0.5
+    let k = gfx.spring(gfx.unit(a.home_t * 2.4))
+    let w: f32 = 900.0
+    let x = cx - w * 0.5
+    let y = 170.0 - (1.0 - k) * 900.0
+    let dark = gfx.ink(0x4C1C1C)
+    let soft = gfx.ink(0x5C3C30)
+    g.panel(x, y, w, if h.built { 470.0 } else { 640.0 }, 5.0, gfx.ink(0xE8CC98))
+    g.mid(cx, y + 34.0, 6.0, if h.built { "A FINE RIDE" } else { "BACK IN TOWN" }, dark)
+    let count = gfx.unit(a.home_t * 1.2 - 0.3)
+    let facts = [("Yards", h.dist), ("Foes", h.beaten), ("Crates", h.rows), ("Gold", h.gold)]
+    for i in 0..4u64 {
+        let fx = x + 128.0 + i.to_f32() * 215.0
+        g.mid(fx, y + 124.0, 6.0, "${(facts[i].1.to_f32() * count).to_i32()}", gfx.ink(if i == 3 { 0xB87010 } else { 0x4C1C1C }))
+        g.mid(fx, y + 182.0, 3.0, facts[i].0, soft)
+    }
+    if h.best { g.mid(cx, y + 232.0, 3.0, "Furthest yet!", gfx.ink(0xA03028)) }
+    let list = core.bounties(h.rank - 1)
+    if h.rank <= core.TOWN.to_i32() {
+        for i in 0..3u64 {
+            let b = list[i]
+            let at = y + 286.0 + i.to_f32() * (if h.built { 40.0 } else { 78.0 })
+            let done = h.after[i] >= b.n
+            g.text(x + 70.0, at, 3.0, core.bounty_text(b), if done { gfx.ink(0x3C7C28) } else { dark })
+            let now = if done { "DONE" } else { "${h.after[i]}/${b.n}" }
+            let nw = g.width(3.0, now)
+            g.text(x + w - 70.0 - nw, at, 3.0, now, if done { gfx.ink(0x3C7C28) } else { soft })
+            if !h.built {
+                let was = h.before[i].to_f32() / b.n.to_f32()
+                let full = h.after[i].to_f32() / b.n.to_f32()
+                meter(mut g, x + 72.0, at + 34.0, w - 144.0, 14.0, was + (full - was) * count, 0.0, 0x5CA840)
+            }
+        }
+    }
+    if !h.built && core.mercy(a.save) > 0 { g.mid(cx, y + 532.0, 2.5, "The trail will go ${core.mercy(a.save)}% easier on you next time", soft) }
+    if a.home_t > 0.8 && gfx.sin(a.t * 5.0) > -0.5 { g.mid(cx, y + (if h.built { 416.0 } else { 584.0 }), 3.5, "ENTER", gfx.ink(0xA03028)) }
+}
+
+// ---------------------------------------------------------------- trails
+
+fn App.play_trails(mut a: App, mut g: gfx.Gfx) {
+    a.weather(dusk(), 0x34307C, 0xFF9C6C)
+    a.move_bits()
+    a.seat(mut g, 0.0, 3.0, 22.0)
+    a.bounds = [-9000.0]
+    a.scroll = 200.0
+    a.draw_land(mut g)
+    g.blur = 16.0
+    g.focus = 8.0
+    shade(mut g, 0.35)
+    let cx = g.uw * 0.5
+    g.bold_mid(cx, 110.0, 7.0, "WHICH WAY?", gfx.ink(PAPER))
+    let n = a.trails.len()
+    if a.hands.k.left_hit { a.poster = (a.poster + n - 1) % n; a.mix.play(audio.BLIP, 1.0, 0.8, 0.5) }
+    if a.hands.k.right_hit { a.poster = (a.poster + 1) % n; a.mix.play(audio.BLIP, 1.1, 0.8, 0.5) }
+    let quick = a.hands.pick > 0 && a.hands.pick <= n.to_i32()
+    if quick { a.poster = (a.hands.pick - 1).to_u64() }
+    for i in 0..n {
+        let t = core.trail(a.trails[i])
+        let here = i == a.poster
+        let w: f32 = 430.0
+        let x = cx + (i.to_f32() - (n.to_f32() - 1.0) * 0.5) * 480.0 - w * 0.5
+        let y: f32 = if here { 236.0 } else { 262.0 }
+        g.panel(x, y, w, 520.0, 5.0, gfx.ink(if here { 0xF0D8A8 } else { 0xB89C78 }))
+        g.mid(x + w * 0.5, y + 40.0, 4.0, t.name, gfx.ink(0x4C1C1C))
+        g.rect(x + 40.0, y + 92.0, w - 80.0, 5.0, gfx.ink(0x7C4C38))
+        let art: u8 = match a.trails[i] { 1 | 2 => core.GOLD, 3 => core.GRIT, 4 => core.DYNAMITE, 5 => core.ROCK, 6 => core.LEAD, _ => core.SHOE }
+        g.icon(a.art.icons[art.to_u64()], x + w * 0.5 - 72.0, y + 122.0, 9.0)
+        let _ = g.wrap(x + w * 0.5, y + 306.0, w - 60.0, 3.0, t.good, gfx.ink(0x2C6C28))
+        let _ = g.wrap(x + w * 0.5, y + 392.0, w - 60.0, 3.0, t.bad, gfx.ink(0xA03028))
+        if here { g.bold_mid(x + w * 0.5, y + 540.0, 4.0, "ENTER", gfx.ink(AMBER)) }
+    }
+    if a.hands.escape { a.go(.Town) }
+    if (a.hands.k.confirm || quick) && !a.moving { a.mix.play(audio.GUN, 1.0, 0.8, 0.5); a.set_out(a.trails[a.poster]) }
+}

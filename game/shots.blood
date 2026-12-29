@@ -1,0 +1,231 @@
+/// Plays through every screen without a window or sound, saving pictures: the visual smoke test.
+namespace game
+
+fn film(mut a: App, mut g: gfx.Gfx, frames: i32) needs { gfx.Gl } {
+    for i in 0..frames {
+        a.step(mut g, 1.0 / 60.0)
+        a.hands = a.hands.next()
+        if i == frames - 1 { g.finish() } else { g.set.clear(); g.well.clear(); g.quads.clear() }
+    }
+}
+
+fn snap(g: gfx.Gfx, folder: str, name: str) -> u8 needs { gfx.Gl, std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write("$folder/$name.ppm", g.snapshot()) catch {
+        _ => {
+            std.sys.Stdio.eprintln("could not write $name")
+            return 1
+        }
+    }
+    0
+}
+
+fn press(mut a: App, mut g: gfx.Gfx, code: u32, frames: i32) needs { gfx.Gl } {
+    a.hands.key(code, true)
+    a.hands.key(code, false)
+    film(mut a, mut g, frames)
+}
+
+fn need(ok: bool, what: str) -> u8 needs { std.sys.Stdio } {
+    if ok { return 0 }
+    std.sys.Stdio.eprintln("FAILED: $what")
+    1
+}
+
+/// Lets the bot play the ride through the real input path.
+fn bot_plays(mut a: App, mut g: gfx.Gfx, seconds: f32) needs { gfx.Gl } {
+    let n = (seconds * 60.0).to_i32()
+    for i in 0..n {
+        if a.screen != .Ride { break }
+        a.hands.k = a.hand.keys(a.run, 1.0 / 60.0)
+        a.hands.acts = a.hands.k.acts()
+        a.step(mut g, 1.0 / 60.0)
+        if i == n - 1 { g.finish() } else { g.set.clear(); g.well.clear(); g.quads.clear() }
+    }
+}
+
+pub fn shots(folder: str) -> u8 needs { gfx.Sdl, gfx.Gl, std.sys.Fs, std.sys.Stdio } {
+    let sheet = gfx.Sheet.new()
+    let art = paint_all(mut sheet)
+    let bad = need(!art.full, "the sprites fit on the sheet")
+    match move gfx.Gfx.open(1920, 1080, true, sheet) {
+        .None => {
+            std.sys.Stdio.eprintln("no OpenGL 3.3 here")
+            return 1
+        }
+        .Some(g) => {
+            let a = App.new(move art, core.Save.new(), "", 11, move audio.Mixer.open(false))
+            film(mut a, mut g, 200)
+            bad += snap(g, folder, "01-title")
+            press(mut a, mut g, 40, 60)
+            bad += need(a.screen == .Ride && a.lesson, "Enter on a new save leads to the first ride and its lesson")
+            bad += snap(g, folder, "02-lesson")
+            press(mut a, mut g, 40, 110)
+            bad += need(!a.lesson, "Enter puts the lesson away")
+            for _ in 0..600 { if a.run.stage != .Fall { film(mut a, mut g, 1) } }
+            let from = a.run.piece.x
+            press(mut a, mut g, 80, 3)
+            bad += need(a.run.piece.x == from - 1, "Left moves the piece")
+            for k in 0..4i32 { bot_plays(mut a, mut g, 7.0); bad += snap(g, folder, "03-ride-$k") }
+            // Every press counts, however fast the screen is.
+            for hz in [60i32, 144i32, 240i32] {
+                let landed: i32 = 0
+                for i in 0..40i32 {
+                    a.run.cells = Vec.filled(a.run.cells.len(), 0)
+                    a.run.stage = .Fall
+                    a.run.pile = 0
+                    a.run.piece.load = core.Load { shape: 2, cargo: core.LEAD, other: core.GOLD }
+                    a.run.offers.clear()
+                    a.run.lead = 60.0
+                    let was = a.run.pieces
+                    a.hands.key(44, true)
+                    a.hands.key(44, false)
+                    for _ in 0..hz / 6 + i % 7 {
+                        a.step(mut g, 1.0 / hz.to_f32())
+                        a.hands = a.hands.next()
+                        g.set.clear()
+                        g.well.clear()
+                        g.quads.clear()
+                    }
+                    if a.run.pieces > was { landed += 1 }
+                }
+                bad += need(landed == 40, "all 40 hard drops land at $hz frames a second ($landed did)")
+            }
+            // Wait for the good bits.
+            a.set_out(0)
+            film(mut a, mut g, 50)
+            let seen: [bool; 4] = [false; 4]
+            for _ in 0..12000 {
+                if a.screen != .Ride { a.home = .None; a.set_out(0); film(mut a, mut g, 50) }
+                a.run.lead = 70.0
+                bot_plays(mut a, mut g, 0.02)
+                let r: view core.Run = a.run
+                let what: i32 = if r.stage == .Clear && r.chain >= 4 { 0 } else { if a.booms.len() > 0 && a.booms[0].t > 0.08 { if a.booms[0].rocket { 1 } else { 2 } } else { if r.noon > 6.0 && r.stage == .Tumble { 3 } else { -1 } } }
+                if what >= 0 && !seen[what.to_u64()] {
+                    seen[what.to_u64()] = true
+                    film(mut a, mut g, 4)
+                    bad += snap(g, folder, "03-boom-$what")
+                }
+                if seen[0] && seen[1] && seen[2] && seen[3] { break }
+            }
+            bad += need(seen[0] && seen[1] && seen[2] && seen[3], "chains, rockets, kegs and High Noon all turn up")
+            // The saddlebag, through the real keys.
+            for id in 0..core.ITEMS {
+                a.run.offers.clear()
+                a.run.noon = 0.0
+                a.run.lead = 60.0
+                for _ in 0..900 { if a.run.stage != .Fall { a.run.offers.clear(); film(mut a, mut g, 1) } }
+                a.run.offers.clear()
+                a.run.treats = 0
+                a.run.foe = core.Foe { id: 0, hp: 300, max: 300, away: 0.0, fuse: 6.0, every: 9.0, shove: 1.0 }
+                a.run.bag = [(id + 1) % core.ITEMS, id, (id + 2) % core.ITEMS]
+                a.run.set(3, a.run.height() - 1, core.SUPPLY)
+                press(mut a, mut g, 31, 9)
+                bad += need(a.run.bag[1] != id, "2 uses the ${core.item(id).name}")
+                bad += snap(g, folder, "07-item-$id")
+            }
+            a.react(.Packed { id: core.LASSO })
+            film(mut a, mut g, 40)
+            bad += snap(g, folder, "07-packed")
+            // How long a frame takes, drawn in full and waited for.
+            let _ = g.snapshot()
+            let from = gfx.Sdl.ticks()
+            for _ in 0..120i32 { film(mut a, mut g, 1) }
+            let _ = g.snapshot()
+            let ms = (gfx.Sdl.ticks() - from).to_f64() * 1000.0 / gfx.Sdl.tick_rate().to_f64() / 120.0
+            std.sys.Stdio.eprintln("a frame takes ${(ms * 100.0).to_i64()} hundredths of a millisecond")
+            // Each place, with its boss.
+            for z in 0..4i32 {
+                a.set_out(0)
+                film(mut a, mut g, 50)
+                a.bounds = []
+                for _ in 0..z { a.bounds.push(-900.0) }
+                a.run.zone = z
+                a.run.met = z * core.LEG + 3
+                a.curtain = 1.0
+                a.run.foe = core.Foe { id: core.locals(z)[1], hp: 40, max: 40, away: 3.0, fuse: 7.0, every: 7.0, shove: 7.0 }
+                bot_plays(mut a, mut g, 9.0)
+                bad += snap(g, folder, "04-place-$z")
+                a.run.offers.clear()
+                a.run.lead = 70.0
+                a.run.foe = core.Foe { id: core.FIRST_BOSS + z.to_u8(), hp: 200, max: 200, away: 3.0, fuse: 4.0, every: 4.0, shove: 7.0 }
+                a.run.shield = 20
+                bot_plays(mut a, mut g, 5.3)
+                bad += snap(g, folder, "05-boss-$z")
+            }
+            for id in 0..16u8 {
+                a.run.offers.clear()
+                a.run.lead = 60.0
+                a.run.foe = core.Foe { id, hp: 200, max: 200, away: 0.0, fuse: 4.0, every: 4.0, shove: 1.0 }
+                film(mut a, mut g, 12)
+                if id == 14 || id == 15 { bad += snap(g, folder, "06-thing-$id") }
+            }
+            a.run.lead = 9.0
+            a.run.dust = 3.0
+            film(mut a, mut g, 50)
+            bad += snap(g, folder, "07-dust")
+            a.run.offers = [core.WINDFALL, core.MIDAS, core.DEAD_EYE]
+            a.run.settled = 0.0
+            a.run.cursor = 1
+            film(mut a, mut g, 60)
+            bad += snap(g, folder, "08-offer")
+            press(mut a, mut g, 79, 2)
+            press(mut a, mut g, 40, 2)
+            bad += need(a.run.has(core.DEAD_EYE) == 1, "Right then Enter takes the third perk")
+            a.run.bag = [core.POSTER, core.NO_ITEM, core.IRON]
+            press(mut a, mut g, 19, 5)
+            bad += need(a.paused, "P pauses")
+            bad += snap(g, folder, "09-pause")
+            press(mut a, mut g, 19, 5)
+            a.run.gold = 60
+            a.run.give_up()
+            film(mut a, mut g, 45)
+            bad += snap(g, folder, "10-lost")
+            film(mut a, mut g, 130)
+            bad += need(a.screen == .Town && a.save.rides >= 1 && a.home is .Some(_), "losing leads home")
+            bad += snap(g, folder, "11-home")
+            press(mut a, mut g, 40, 60)
+            bad += snap(g, folder, "12-town-empty")
+            // Raise a building.
+            a.set_out(0)
+            film(mut a, mut g, 60)
+            a.run.popped = 200
+            a.run.beaten = 20
+            a.run.dist = 200.0
+            a.run.give_up()
+            film(mut a, mut g, 200)
+            bad += need(a.save.rank == 1, "finished bounties raise a building")
+            bad += snap(g, folder, "13-raising")
+            for _ in 0..300 { if a.raising < 2.6 { film(mut a, mut g, 1) } }
+            bad += snap(g, folder, "13-new-item")
+            film(mut a, mut g, 300)
+            bad += snap(g, folder, "14-raised")
+            press(mut a, mut g, 40, 10)
+            press(mut a, mut g, 79, 90)
+            a.save.gold = 500
+            press(mut a, mut g, 40, 14)
+            bad += need(a.save.levels[0] == 1, "Enter at the gunsmith buys")
+            bad += snap(g, folder, "15-gunsmith")
+            a.save.rank = 7
+            for i in 0..6i32 { press(mut a, mut g, 79, 70); if i % 2 == 0 { bad += snap(g, folder, "16-town-$i") } }
+            a.save.rank = 8
+            press(mut a, mut g, 79, 100)
+            bad += snap(g, folder, "17-station")
+            for _ in 0..8 { press(mut a, mut g, 80, 4) }
+            press(mut a, mut g, 40, 60)
+            bad += need(a.screen == .Trails, "the trailhead offers trails")
+            bad += snap(g, folder, "18-trails")
+            press(mut a, mut g, 31, 60)
+            bad += need(a.screen == .Ride, "picking a trail sets out")
+            // The save goes to disk and back.
+            a.save_path = "$folder/save/town.txt"
+            a.dirty = true
+            a.keep()
+            let text = std.sys.Fs.read_text("$folder/save/town.txt") ?? ""
+            bad += need(text == a.save.encode(), "the save survives a trip to disk")
+            let e = gfx.Gl.error()
+            bad += need(e == 0, "OpenGL is happy ($e)")
+            gfx.Sdl.quit()
+        }
+    }
+    if bad > 0 { 1 } else { 0 }
+}

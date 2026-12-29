@@ -1,0 +1,16 @@
+/// The web build's game/place.blood: the page hands over the save on standard input and stores what comes out.
+namespace game
+
+pub const LEAVES: bool = false
+pub const HINTS: str = "F11 full screen   M sound   V shaking"
+
+fn save_place() -> str { "the saved town" }
+
+fn read_save(place: str) -> Option<str> needs { std.sys.Stdio } {
+    if place.is_empty() { return .Some("") }
+    try { .Some(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
+
+fn write_save(place: str, text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("could not save $place") }
+}

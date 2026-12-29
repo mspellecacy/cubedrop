@@ -1,0 +1,872 @@
+/// Every sprite in the game, painted at startup.
+namespace game
+
+pub struct Art {
+    hero: Vec<gfx.Spr>
+    /// Four frames for each foe: two at rest, one winding up, one striking.
+    foes: Vec<gfx.Spr>
+    folk: Vec<gfx.Spr>
+    tiles: Vec<gfx.Spr>
+    icons: Vec<gfx.Spr>
+    items: Vec<gfx.Spr>
+    ghost: gfx.Spr
+    gilt: gfx.Spr
+    keg: gfx.Spr
+    rocket: gfx.Spr
+    dusty: gfx.Spr
+    props: Vec<gfx.Spr>
+    puff: gfx.Spr
+    chip: gfx.Spr
+    stick: gfx.Spr
+    coin: gfx.Spr
+    full: bool
+}
+
+// Frames of the hero.
+pub const AIM: u64 = 8
+pub const FIRE: u64 = 9
+pub const THROW: u64 = 10
+pub const FALLEN: u64 = 11
+
+// Props.
+pub const CACTUS: u64 = 0
+pub const BARREL_CACTUS: u64 = 1
+pub const BUSH: u64 = 2
+pub const TUFT: u64 = 3
+pub const SKULL: u64 = 4
+pub const GRAVE: u64 = 5
+pub const CROSS: u64 = 6
+pub const DEAD_TREE: u64 = 7
+pub const PINE: u64 = 8
+pub const WHEEL: u64 = 9
+pub const LANTERN: u64 = 10
+pub const CLOUD: u64 = 11
+pub const DRY_TUFT: u64 = 12
+pub const SNOW_TUFT: u64 = 13
+pub const PEBBLES: u64 = 14
+pub const TUMBLEWEED: u64 = 15
+pub const BARREL: u64 = 16
+pub const FIRE_A: u64 = 17
+pub const FIRE_B: u64 = 18
+pub const OPEN_BOX: u64 = 19
+
+pub fn cargo_colour(c: u8) -> u32 {
+    match c & 15 {
+        1 => 0x4F74CF
+        2 => 0xD2433B
+        3 => 0x35ABB0
+        4 => 0x9464C4
+        5 => 0xE9AE2C
+        6 => 0x6FB043
+        8 => 0xD89850
+        _ => 0x7A6E68
+    }
+}
+
+// ---------------------------------------------------------------- people
+
+const NO_FACE: u8 = 0
+const MOUSTACHE: u8 = 1
+const BEARD: u8 = 2
+const BONES: u8 = 3
+const MASK: u8 = 4
+
+const COWBOY: u8 = 0
+const TOP_HAT: u8 = 1
+const SOMBRERO: u8 = 2
+const BARE: u8 = 3
+const BONNET: u8 = 4
+
+const EMPTY_HAND: u8 = 0
+const REVOLVER: u8 = 1
+const SHOTGUN: u8 = 2
+const PICKAXE: u8 = 3
+const SHOVEL: u8 = 4
+
+@derive(Copy)
+struct Outfit {
+    skin: u32 = 0xE0A070
+    hair: u32 = 0x5A3420
+    hat: u32 = 0x8A5A34
+    hat_kind: u8 = COWBOY
+    shirt: u32 = 0xC8B090
+    coat: u32 = 0x7A4A2C
+    /// 0 waistcoat, 1 long coat, 2 poncho, 3 dress.
+    cut: u8 = 0
+    pants: u32 = 0x4A5478
+    boots: u32 = 0x4A2C1C
+    scarf: u32 = 0xC83C34
+    face: u8 = NO_FACE
+    tool: u8 = EMPTY_HAND
+    k: f32 = 1.0
+}
+
+/// Poses: 0 to 5 walk, 6 and 7 rest, 8 aim, 9 recoil, 10 throw.
+fn person(o: Outfit, pose: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new((46.0 * o.k).to_i32(), (50.0 * o.k).to_i32())
+    c.k = o.k
+    c.ox = 1.0
+    let walking = pose < 6
+    let phase = pose.to_f32() / 6.0 * std.f32.TAU
+    let swing: f32 = if walking { gfx.sin(phase) * 5.5 } else { 0.0 }
+    let bob: f32 = if walking { std.f32.abs(gfx.cos(phase)) * -1.4 + 0.6 } else { if pose == 7 { 1.0 } else { 0.0 } }
+    let lean: f32 = if pose == 9 { -2.0 } else { if pose == 10 { 2.0 } else { if walking { 0.8 } else { 0.0 } } }
+    let spread: f32 = if pose >= 8 { 4.0 } else { if walking { 0.0 } else { 2.0 } }
+    // Legs.
+    let legs = [(-swing - spread, 0.70f32, std.f32.max(gfx.cos(phase), 0.0)), (swing + spread, 1.0f32, std.f32.max(-gfx.cos(phase), 0.0))]
+    for l in legs {
+        let up: f32 = if walking { l.2 * 3.0 } else { 0.0 }
+        if o.cut == 3 { continue }
+        let fx = 20.0 + l.0
+        c.limb(20.0 + l.0 * 0.25, 33.5 + bob, fx, 43.0 - up, 3.2, 2.5, gfx.tone(o.pants, l.1))
+        c.limb(fx, 43.5 - up, fx, 46.0 - up, 2.6, 2.4, gfx.tone(o.boots, l.1))
+        c.limb(fx, 47.0 - up, fx + 2.8, 47.2 - up, 1.9, 1.7, gfx.tone(o.boots, l.1))
+    }
+    c.oy = bob
+    let sx = 20.0 + lean
+    // The far arm.
+    let far = if pose == 10 { (sx + 10.0, 22.0f32) } else { if pose >= 8 { (sx + 6.0, 29.0f32) } else { (sx + 2.0 + swing * 0.9, 32.0f32) } }
+    if o.tool == SHOTGUN && pose >= 8 { far = (sx + 14.0, 25.0f32) }
+    c.limb(sx + 2.0, 25.0, far.0, far.1, 2.6, 2.1, gfx.tone(if o.cut == 1 { o.coat } else { o.shirt }, 0.72))
+    c.ball(far.0, far.1, 2.0, 2.0, gfx.tone(o.skin, 0.8))
+    // Coat tails.
+    if o.cut == 1 {
+        c.limb(sx - 1.0, 28.0, 17.0 - swing * 0.35, 42.0 - bob, 5.0, 4.4, gfx.tone(o.coat, 0.82))
+        c.limb(sx + 1.0, 28.0, 22.0 + swing * 0.2, 40.0 - bob, 4.4, 3.4, o.coat)
+    }
+    if o.cut == 3 { c.limb(20.0, 30.0, 20.0, 43.0 - bob, 4.6, 8.2, o.coat); c.bar(12.0, 44.0 - bob, 29.0, 46.0 - bob, gfx.tone(o.coat, 0.62)) }
+    // Body.
+    c.limb(sx, 25.5, 20.0, 31.5, 5.9, 4.9, o.shirt)
+    if o.cut == 0 || o.cut == 1 {
+        c.limb(sx - 3.0, 25.5, 17.0, 32.0, 3.6, 3.0, o.coat)
+        c.limb(sx + 4.3, 26.0, 23.6, 31.5, 1.8, 1.6, gfx.tone(o.coat, 0.9))
+    }
+    if o.cut != 3 {
+        c.bar(14.6, 32.6, 25.6, 34.4, 0x3E2416)
+        c.bar(20.6, 32.6, 22.6, 34.4, 0xF0C850)
+    }
+    if o.cut == 2 {
+        c.limb(sx, 23.5, 20.0, 31.0, 4.6, 9.0, o.coat)
+        c.bar(11.4, 30.0, 28.6, 31.2, o.scarf)
+        c.bar(10.8, 33.0, 29.2, 34.0, gfx.tone(o.scarf, 1.4))
+    }
+    // Head.
+    if o.hat_kind == BONNET { c.ball(sx - 2.0, 14.0, 8.4, 8.4, o.hat) }
+    c.ball(sx - 2.4, 15.6, 6.2, 6.2, if o.face == BONES { o.skin } else { o.hair })
+    c.ball(sx + 1.0, 15.2, 6.6, 6.4, o.skin)
+    if o.face == BEARD { c.ball(sx + 2.4, 20.0, 5.2, 4.8, o.hair); c.limb(sx + 3.0, 18.6, sx + 6.6, 18.8, 1.3, 1.2, gfx.tone(o.hair, 1.2)) }
+    if o.face == MOUSTACHE { c.limb(sx + 2.6, 18.8, sx + 7.6, 19.0, 1.4, 1.2, o.hair) }
+    if o.face == MASK { c.limb(sx - 3.6, 18.6, sx + 5.2, 18.6, 2.6, 3.0, o.scarf); c.limb(sx - 5.4, 18.4, sx - 8.6, 21.4, 1.5, 1.0, o.scarf) }
+    if o.face == BONES {
+        c.bar(sx + 1.6, 13.0, sx + 4.8, 16.6, 0x20141C)
+        c.coal(sx + 2.8, 14.0, sx + 4.0, 15.4, 0x7CF0FF)
+        c.bar(sx + 6.0, 15.6, sx + 7.0, 17.4, 0x20141C)
+        for i in 0..4i32 { c.bar(sx + 1.4 + i.to_f32() * 1.7, 19.0, sx + 2.4 + i.to_f32() * 1.7, 21.0, 0x3A2C34) }
+    } else {
+        c.bar(sx + 3.4, 13.6, sx + 5.0, 16.4, 0x1C1018)
+        c.bar(sx + 3.4, 12.2, sx + 6.0, 13.2, gfx.tone(o.hair, 0.8))
+        c.bar(sx + 6.8, 15.4, sx + 8.6, 17.4, gfx.tone(o.skin, 1.12))
+    }
+    if o.face != MASK && o.cut != 3 {
+        c.limb(sx - 3.6, 22.6, sx + 4.0, 22.8, 2.2, 2.0, o.scarf)
+        c.limb(sx - 4.0, 23.0, sx - 8.0 - std.f32.abs(swing) * 0.4, 25.4 + (if walking { gfx.sin(phase * 2.0) } else { 0.0 }), 1.7, 1.0, gfx.tone(o.scarf, 0.85))
+    }
+    match o.hat_kind {
+        0 => {
+            c.limb(sx + 0.4, 7.6, sx + 0.4, 5.6, 6.2, 5.2, o.hat)
+            c.limb(sx - 1.2, 2.4, sx + 2.4, 2.6, 0.9, 0.9, gfx.tone(o.hat, 0.55))
+            c.bar(sx - 5.6, 8.2, sx + 6.6, 9.8, gfx.tone(o.hat, 0.45))
+            c.limb(sx - 10.4, 9.4, sx + 0.0, 11.0, 1.2, 1.6, o.hat)
+            c.limb(sx, 11.0, sx + 11.6, 9.8, 1.6, 1.2, gfx.tone(o.hat, 1.08))
+        }
+        1 => {
+            c.bar(sx - 5.0, -1.0, sx + 6.6, 10.0, o.hat)
+            c.bar(sx - 5.0, -1.0, sx - 3.0, 10.0, gfx.tone(o.hat, 1.5))
+            c.bar(sx - 5.0, 7.0, sx + 6.6, 9.4, o.scarf)
+            c.limb(sx - 8.0, 10.6, sx + 9.6, 10.6, 1.3, 1.3, o.hat)
+        }
+        2 => {
+            c.limb(sx + 0.4, 8.0, sx + 0.4, 3.4, 5.6, 2.8, o.hat)
+            c.bar(sx - 5.0, 7.4, sx + 5.8, 8.8, o.scarf)
+            c.limb(sx - 13.0, 9.2, sx, 11.2, 1.5, 2.0, o.hat)
+            c.limb(sx, 11.2, sx + 14.0, 9.2, 2.0, 1.5, gfx.tone(o.hat, 1.1))
+        }
+        3 => c.limb(sx - 3.0, 10.4, sx + 3.4, 9.6, 3.0, 2.4, o.hair)
+        _ => c.limb(sx - 4.4, 9.0, sx + 5.0, 8.6, 2.6, 2.2, gfx.tone(o.hat, 1.15))
+    }
+    // The near arm and what it holds.
+    let hand = match pose { 8 => (sx + 13.0, 24.0f32), 9 => (sx + 10.0, 20.0f32), 10 => (sx + 11.0, 16.0f32), _ => (sx + 1.0 - swing * 0.9, 33.0f32) }
+    let steel: u32 = 0xA8B4C4
+    let wood: u32 = 0x8A5430
+    if o.tool == PICKAXE || o.tool == SHOVEL {
+        if pose < 8 { hand = (sx + 5.0, 30.0f32) }
+        let top = match pose { 8 => (sx - 6.0, 6.0f32), 9 => (sx + 19.0, 30.0f32), _ => (sx + 11.0, 8.0f32) }
+        let foot = match pose { 8 => (sx + 14.0, 26.0f32), 9 => (sx + 4.0, 20.0f32), _ => (sx + 3.0, 42.0f32) }
+        c.limb(top.0, top.1, foot.0, foot.1, 1.2, 1.2, wood)
+        if o.tool == PICKAXE {
+            c.limb(top.0 - 6.0, top.1 + 3.4, top.0, top.1, 1.0, 1.7, steel)
+            c.limb(top.0, top.1, top.0 + 6.4, top.1 + 2.4, 1.7, 1.0, steel)
+        } else {
+            c.ball(top.0, top.1 - 1.0, 3.2, 4.4, steel)
+        }
+    }
+    if pose < 8 && o.cut == 2 { hand = (sx + 5.0, 32.0f32) }
+    if o.cut != 2 || pose >= 8 { c.limb(sx - 0.6, 25.4, hand.0, hand.1, 2.9, 2.3, if o.cut == 1 { gfx.tone(o.coat, 1.1) } else { o.shirt }) }
+    if pose >= 8 {
+        let up: f32 = if pose == 9 { -3.4 } else { 0.0 }
+        if o.tool == REVOLVER && pose != 10 {
+            c.bar(hand.0 - 0.4, hand.1 - 1.0, hand.0 + 2.0, hand.1 + 3.0, wood)
+            c.limb(hand.0 + 0.6, hand.1 - 2.0, hand.0 + 9.0, hand.1 - 2.4 + up, 1.6, 1.1, steel)
+        }
+        if o.tool == SHOTGUN {
+            c.limb(hand.0 - 7.0, hand.1 + 1.6, hand.0, hand.1 - 0.4, 2.0, 1.4, wood)
+            c.limb(hand.0, hand.1 - 1.0, hand.0 + 12.0, hand.1 - 1.4 + up, 1.5, 1.4, steel)
+        }
+    }
+    c.ball(hand.0, hand.1, 2.3, 2.3, if o.face == BONES { o.skin } else { gfx.tone(o.skin, 1.05) })
+    c.outline()
+    c
+}
+
+fn rider() -> Outfit { Outfit { hat: 0xA8683A, coat: 0x9C3A30, shirt: 0xF0DCB4, scarf: 0xF0B83C, pants: 0x46588C, boots: 0x5A3420, tool: REVOLVER } }
+
+fn outfit(id: u8) -> Outfit {
+    match id {
+        2 => Outfit { hat: 0x3A3040, coat: 0x4C4456, shirt: 0x9C8C84, scarf: 0xC03838, face: MASK, tool: REVOLVER, pants: 0x5C4838 }
+        4 => Outfit { hat: 0xB08C54, coat: 0x6C5038, shirt: 0xC05C44, hair: 0xD8D0C8, face: BEARD, tool: PICKAXE, pants: 0x5C6474 }
+        5 => Outfit { hat: 0xD8B060, hat_kind: SOMBRERO, cut: 2, coat: 0x3C7C70, scarf: 0xE0803C, hair: 0x20141C, face: MOUSTACHE, tool: SHOTGUN, pants: 0x54382C, skin: 0xC08454 }
+        6 => Outfit { skin: 0xE8E4D0, hair: 0xE8E4D0, hat: 0x4C3C3C, cut: 1, coat: 0x54404C, shirt: 0xB8B4A4, scarf: 0x7C3040, face: BONES, tool: REVOLVER, pants: 0x3C3444, boots: 0x2C2028 }
+        10 => Outfit { hat: 0x2C2028, cut: 1, coat: 0x8C2C2C, shirt: 0xE0D0B0, scarf: 0x2C2028, hair: 0xC0561C, face: BEARD, tool: SHOTGUN, pants: 0x3C3440, k: 1.55 }
+        _ => Outfit { hat: 0x241C2C, hat_kind: TOP_HAT, cut: 1, coat: 0x2E2638, shirt: 0xD8D8E0, scarf: 0x7C2C84, skin: 0xB8C4B4, hair: 0x9C9CA8, face: MOUSTACHE, tool: SHOVEL, pants: 0x241C2C, boots: 0x14101C, k: 1.6 }
+    }
+}
+
+fn resident(i: u8) -> Outfit {
+    match i {
+        0 => Outfit { hat: 0x5C7C94, coat: 0x3C5470, shirt: 0xE8E0D0, hair: 0xC0502C, skin: 0xF0C098, scarf: 0x4F74CF }
+        1 => Outfit { hat: 0xE0B040, coat: 0xB0402C, shirt: 0x9C9484, hair: 0x3C2820, face: BEARD, skin: 0xC88858, scarf: 0xD2433B, tool: PICKAXE }
+        2 => Outfit { hat_kind: BARE, hair: 0xB8B0A8, coat: 0x2C7078, shirt: 0xE0E0D8, face: MOUSTACHE, scarf: 0x35ABB0 }
+        3 => Outfit { hat_kind: BARE, hair: 0x20141C, coat: 0x6C4C38, shirt: 0x9464C4, skin: 0x8C5838, scarf: 0x9464C4, k: 1.12 }
+        4 => Outfit { hat: 0x2C2830, hat_kind: TOP_HAT, coat: 0x3C5C3C, shirt: 0xF0F0E8, hair: 0xE8E0D8, face: MOUSTACHE, scarf: 0xE9AE2C, skin: 0xF0B8A0 }
+        5 => Outfit { hat_kind: BARE, hair: 0x2C1820, cut: 3, coat: 0xB03058, shirt: 0xB03058, skin: 0xC88C60 }
+        6 => Outfit { hat: 0x241C24, cut: 1, coat: 0x2C2830, shirt: 0xF0F0F0, scarf: 0xF0F0F0, hair: 0x8C8080, skin: 0xD8A080 }
+        _ => Outfit { hat: 0x2C4C84, hat_kind: BONNET, cut: 3, coat: 0x2C4C84, shirt: 0xE0E0E8, hair: 0xE0C060, skin: 0xF0C0A0 }
+    }
+}
+
+// ---------------------------------------------------------------- animals and worse
+
+@derive(Copy)
+struct Hide { fur: u32, belly: u32, snout: f32 = 7.0, ear: f32 = 4.0, tail: f32 = 9.0, bulk: f32 = 1.0, leg: f32 = 2.3, eye: u32 = 0xFFD040, horns: bool = false, mane: u32 = 0, k: f32 = 1.0 }
+
+/// Four-legged things face right. Pose 0 and 1 rest, 2 crouches, 3 springs.
+fn beast(h: Hide, pose: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new((62.0 * h.k).to_i32(), (44.0 * h.k).to_i32())
+    c.k = h.k
+    let low: f32 = match pose { 1 => 0.8, 2 => 4.0, 3 => -3.0, _ => 0.0 }
+    let push: f32 = match pose { 2 => -3.0, 3 => 4.0, _ => 0.0 }
+    let reach: f32 = if pose == 3 { 6.0 } else { 0.0 }
+    let b = 7.0 * h.bulk
+    let y = 33.0 - 8.0 - b * 0.6 + low
+    // Far legs, tail, body, near legs, head.
+    for l in [(17.0f32, -reach), (40.0f32, reach)] { c.limb(l.0 + push + 3.0, y + 3.0, l.0 + 3.0 + l.1, 41.0, h.leg + 1.4, h.leg, gfx.tone(h.fur, 0.58)) }
+    if h.tail > 0.0 {
+        c.limb(11.0 + push, y - 1.0, 11.0 - h.tail * 0.6 + push, y + 2.0 + h.tail * 0.5 - (if pose == 1 { 1.5 } else { 0.0 }), 2.4, 3.2, h.fur)
+        c.ball(11.0 - h.tail * 0.7 + push, y + 3.4 + h.tail * 0.5 - (if pose == 1 { 1.5 } else { 0.0 }), 2.2, 2.2, h.belly)
+    }
+    c.limb(17.0 + push, y + 1.0, 38.0 + push, y - 1.0, b * 0.92, b, h.fur)
+    c.limb(20.0 + push, y + b * 0.65, 36.0 + push, y + b * 0.6, b * 0.32, b * 0.32, h.belly)
+    if h.mane != 0 { c.limb(33.0 + push, y - b * 0.55, 42.0 + push, y - 1.0, b * 0.92, b * 0.86, h.mane) }
+    for l in [(15.0f32, -reach), (38.0f32, reach)] {
+        c.limb(l.0 + push, y + 2.0, l.0 + l.1, 40.0, h.leg + 2.0, h.leg, gfx.tone(h.fur, 0.94))
+        c.limb(l.0 + l.1, 41.4, l.0 + 2.4 + l.1, 41.6, h.leg * 0.8, h.leg * 0.7, gfx.tone(h.fur, 0.55))
+    }
+    let hx = 46.0 + push + (if pose == 3 { 2.0 } else { 0.0 })
+    let hy = y - b * 0.55 - 1.0 + (if h.horns { 5.0 } else { 0.0 })
+    c.limb(38.0 + push, y - 2.0, hx, hy, b * 0.72, b * 0.62, h.fur)
+    let r = 4.6 + b * 0.16
+    if !h.horns {
+        c.limb(hx - 2.0, hy - r + 1.0, hx - 3.4, hy - r - h.ear + 1.0, 2.2, 0.8, gfx.tone(h.fur, 0.7))
+    }
+    c.ball(hx, hy, r + 0.6, r, if h.mane != 0 { gfx.tone(h.mane, 0.92) } else { h.fur })
+    if !h.horns { c.limb(hx + 1.6, hy - r + 1.0, hx + 1.0, hy - r - h.ear, 2.2, 0.8, h.fur) }
+    if pose == 3 {
+        c.limb(hx + 2.0, hy + 3.6, hx + h.snout, hy + 5.6, 2.2, 1.4, gfx.tone(h.fur, 0.8))
+        for i in 0..3i32 { c.bar(hx + 3.0 + i.to_f32() * 1.8, hy + 2.4, hx + 4.0 + i.to_f32() * 1.8, hy + 4.0, 0xFFF4E0) }
+    }
+    c.limb(hx + 1.6, hy + 1.2, hx + h.snout, hy + 1.8, r * 0.62, r * 0.42, h.belly)
+    c.ball(hx + h.snout + 0.8, hy + 0.8, 1.4, 1.2, 0x241820)
+    c.coal(hx + 1.4, hy - 2.2, hx + 3.0, hy - 0.6, h.eye)
+    if h.horns {
+        c.limb(hx - 1.0, hy - r + 0.6, hx + 3.6, hy - r - 2.6, 1.9, 1.5, 0xD8CCB0)
+        c.limb(hx + 3.6, hy - r - 2.6, hx + 3.4, hy - r - 6.6, 1.5, 0.7, 0xF0E8D0)
+        c.limb(hx + 1.0, hy + 4.0, hx + 1.6, hy + 10.0, 2.6, 1.0, h.mane)
+    }
+    c.outline()
+    c
+}
+
+fn snake(pose: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new(46, 40)
+    let skin: u32 = 0xB88C48
+    let up: f32 = match pose { 1 => 1.0, 2 => 5.0, 3 => 3.0, _ => 0.0 }
+    let out: f32 = match pose { 2 => -5.0, 3 => 11.0, _ => 0.0 }
+    let wag: f32 = if pose % 2 == 0 { 0.0 } else { 1.6 }
+    c.limb(9.0, 33.0, 5.0 + wag, 22.0, 2.6, 1.8, skin)
+    for i in 0..4i32 { c.ball(5.0 + wag, 21.0 - i.to_f32() * 2.4, 2.2 - i.to_f32() * 0.3, 1.5, 0xE8D8A8) }
+    c.ball(18.0, 34.0, 14.0, 4.6, gfx.tone(skin, 0.8))
+    c.ball(18.0, 30.0, 11.0, 4.2, skin)
+    c.ball(18.0, 26.6, 7.6, 3.6, gfx.tone(skin, 1.06))
+    let hx = 27.0 + out
+    let hy = 13.0 + up
+    c.limb(20.0, 26.0, 17.0 + out * 0.2, 18.0 + up, 3.4, 3.2, skin)
+    c.limb(17.0 + out * 0.2, 18.0 + up, hx - 4.0, hy, 3.2, 3.2, skin)
+    for i in 0..7i32 { let x = 8.0 + i.to_f32() * 3.4; c.bar(x, 33.0 + (i % 2).to_f32(), x + 1.6, 35.0 + (i % 2).to_f32(), 0x6C4424) }
+    c.limb(hx - 3.0, hy, hx + 4.0, hy + 0.6, 4.2, 3.0, skin)
+    if pose == 3 { c.limb(hx, hy + 4.0, hx + 4.0, hy + 5.4, 2.0, 1.4, gfx.tone(skin, 0.75)); c.bar(hx + 4.4, hy + 2.6, hx + 5.4, hy + 5.4, 0xFFFFFF) } else {
+        c.line(hx + 7.0, hy + 1.6, hx + 11.0, hy + 2.6, 0xE04040)
+    }
+    c.coal(hx + 0.6, hy - 1.8, hx + 2.6, hy - 0.4, 0x9CF040)
+    c.outline()
+    c
+}
+
+fn buzzard(pose: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new(64, 46)
+    let f: u32 = 0x4A3A44
+    let flap: f32 = match pose { 0 => -12.0, 1 => 7.0, 2 => -16.0, _ => 9.0 }
+    c.limb(30.0, 21.0, 44.0, 19.0 + flap, 4.4, 2.6, gfx.tone(f, 0.62))
+    c.limb(44.0, 19.0 + flap, 53.0, 24.0 + flap * 0.7, 2.6, 1.0, gfx.tone(f, 0.62))
+    c.limb(18.0, 24.0, 8.0, 30.0, 3.4, 4.0, gfx.tone(f, 0.8))
+    c.limb(21.0, 24.0, 37.0, 21.0, 6.0, 6.4, f)
+    c.limb(29.0, 28.0, 31.0, 35.0, 1.3, 1.1, 0xD8A040)
+    c.limb(34.0, 28.0, 37.0, 34.0, 1.3, 1.1, 0xD8A040)
+    c.limb(38.0, 19.0, 45.0, 14.0, 4.6, 2.6, 0xE8E0D8)
+    c.ball(47.0, 12.4, 4.2, 3.8, 0xD85C58)
+    c.limb(50.0, 12.8, 55.0, 14.6, 2.0, 0.8, 0xF0C050)
+    c.coal(47.6, 11.0, 49.6, 12.4, 0xFFE860)
+    c.limb(29.0, 20.0, 18.0, 16.0 + flap, 5.4, 3.6, f)
+    c.limb(18.0, 16.0 + flap, 7.0, 21.0 + flap * 0.8, 3.6, 1.2, gfx.tone(f, 1.2))
+    for i in 0..4i32 { let x = 8.0 + i.to_f32() * 4.0; c.limb(x + 1.0, 19.0 + flap * 0.9, x - 1.6, 24.4 + flap * 0.8, 1.5, 0.8, gfx.tone(f, 0.78)) }
+    c.outline()
+    c
+}
+
+fn spirit(pose: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new(46, 50)
+    let m: u32 = 0xA8D8E8
+    let y: f32 = match pose { 1 => 2.0, 2 => -2.0, _ => 0.0 }
+    let w: f32 = if pose == 3 { 5.0 } else { 0.0 }
+    c.oy = y
+    for i in 0..4i32 {
+        let x = 13.0 + i.to_f32() * 5.0
+        c.limb(x, 30.0, x - 4.0 + gfx.sin(i.to_f32() * 2.0 + pose.to_f32() * 1.5) * 2.5, 42.0, 3.8, 0.9, gfx.tone(m, 0.84))
+    }
+    c.limb(21.0, 18.0, 20.0, 31.0, 9.0, 8.4, m)
+    c.limb(24.0, 25.0, 33.0 + w, 24.0 - w * 1.4, 3.2, 1.8, gfx.tone(m, 1.12))
+    c.limb(14.0, 25.0, 25.0 + w, 30.0 - w * 1.8, 3.2, 1.8, m)
+    c.bar(20.0, 14.0, 23.6, 19.0, 0x182440)
+    c.bar(26.4, 14.0, 29.4, 19.0, 0x182440)
+    c.coal(21.6, 15.4, 23.0, 17.2, 0xFFFFFF)
+    c.coal(27.6, 15.4, 28.8, 17.2, 0xFFFFFF)
+    c.ball(25.0, 23.4, 2.4, if pose >= 2 { 3.6 } else { 1.6 }, 0x182440)
+    c.limb(21.0, 7.4, 21.0, 5.6, 6.0, 4.8, 0x5C6C8C)
+    c.limb(9.0, 9.4, 34.0, 9.4, 1.5, 1.4, 0x6C7C9C)
+    c.outline()
+    c
+}
+
+fn mule(pose: i32) -> gfx.Canvas {
+    let k: f32 = 1.5
+    let c = gfx.Canvas.new((64.0 * k).to_i32(), (52.0 * k).to_i32())
+    c.k = k
+    let iron: u32 = 0x7C8494
+    let brass: u32 = 0xD09840
+    let low: f32 = match pose { 1 => 0.7, 2 => 2.6, _ => 0.0 }
+    let kick: f32 = if pose == 3 { 8.0 } else { 0.0 }
+    for l in [(18.0f32, 0.0f32), (41.0f32, kick)] { c.limb(l.0, 33.0 + low, l.0 + l.1, 48.0 - l.1 * 0.5, 3.0, 2.4, gfx.tone(iron, 0.55)) }
+    c.limb(20.0, 14.0 + low, 20.0, 5.0 + low, 3.2, 3.2, gfx.tone(iron, 0.7))
+    c.limb(16.6, 4.0 + low, 23.4, 4.0 + low, 1.8, 1.8, brass)
+    c.limb(16.0, 25.0 + low, 40.0, 25.0 + low, 10.0, 10.0, iron)
+    for x in [14.0f32, 25.0f32, 37.0f32] { c.bar(x, 15.4 + low, x + 1.8, 34.6 + low, brass) }
+    c.ball(28.4, 26.0 + low, 6.2, 6.2, brass)
+    c.ball(28.4, 26.0 + low, 4.6, 4.6, 0x28181C)
+    c.coal(25.6, 24.0 + low, 31.4, 28.6 + low, if pose >= 2 { 0xFFD060 } else { 0xFF7828 })
+    for l in [(14.0f32, 0.0f32), (38.0f32, kick)] {
+        c.limb(l.0, 32.0 + low, l.0 + l.1 * 0.8, 47.0 - l.1 * 0.7, 3.8, 3.0, iron)
+        c.ball(l.0, 33.0 + low, 3.4, 3.4, brass)
+        c.limb(l.0 - 1.0 + l.1, 49.0 - l.1 * 0.7, l.0 + 3.0 + l.1, 49.0 - l.1 * 0.7, 2.2, 2.0, gfx.tone(iron, 0.5))
+    }
+    c.limb(43.0, 21.0 + low, 49.0, 12.0 + low, 5.0, 4.4, gfx.tone(iron, 0.86))
+    c.limb(46.0, 8.0 + low, 44.0, 0.6 + low, 2.0, 1.0, brass)
+    c.limb(50.0, 8.0 + low, 50.0, 0.4 + low, 2.0, 1.0, brass)
+    c.limb(48.0, 11.0 + low, 57.0, 16.0 + low, 5.0, 3.8, iron)
+    c.bar(55.0, 18.6 + low, 61.0, 20.0 + low, 0x28181C)
+    c.coal(50.0, 9.0 + low, 53.0, 11.6 + low, 0xFF5030)
+    c.outline()
+    c
+}
+
+fn rocks() -> gfx.Canvas {
+    let c = gfx.Canvas.new(56, 46)
+    c.ball(15.0, 34.0, 13.0, 11.0, 0x8C7060)
+    c.ball(41.0, 34.5, 13.0, 10.6, 0x7C6458)
+    c.ball(28.0, 24.0, 15.0, 13.0, 0x9C8070)
+    c.ball(24.0, 38.0, 11.0, 7.0, 0xA08878)
+    c.ball(33.0, 11.0, 8.0, 7.0, 0x8C7466)
+    for l in [(20.0f32, 20.0f32, 27.0f32, 27.0f32), (27.0f32, 27.0f32, 25.0f32, 33.0f32), (38.0f32, 32.0f32, 44.0f32, 37.0f32)] { c.line(l.0, l.1, l.2, l.3, 0x4C3834) }
+    c.outline()
+    c
+}
+
+fn strongbox(open: bool) -> gfx.Canvas {
+    let c = gfx.Canvas.new(42, 36)
+    let wood: u32 = 0x8A4E2C
+    let brass: u32 = 0xE8B848
+    if open {
+        c.slab(4, 2, 38, 12, gfx.tone(wood, 0.6))
+        for x in 7..35i32 { for y in 12..17i32 { if (x * 7 + y * 5) % 4 != 0 { c.ember(x, y, 0xFFD860) } } }
+    } else {
+        c.limb(9.0, 14.0, 33.0, 14.0, 6.0, 6.0, wood)
+        c.rect(6, 8, 9, 16, brass)
+        c.rect(33, 8, 36, 16, brass)
+    }
+    c.slab(4, 16, 38, 34, wood)
+    c.rect(4, 24, 38, 25, gfx.tone(wood, 0.6))
+    for x in [6i32, 33i32] { c.slab(x, 16, x + 3, 34, brass) }
+    c.rect(4, 16, 38, 18, brass)
+    c.slab(17, 15, 25, 24, brass)
+    c.rect(20, 18, 22, 22, 0x2C1818)
+    c.outline()
+    c
+}
+
+fn foe_frame(id: u8, pose: i32) -> gfx.Canvas {
+    let person_pose = [6i32, 7i32, 8i32, 9i32][pose.to_u64()]
+    match id {
+        0 => beast(Hide { fur: 0xC08850, belly: 0xF0D8B0, ear: 5.0, bulk: 0.86, leg: 1.9 }, pose)
+        1 => snake(pose)
+        3 => buzzard(pose)
+        7 => spirit(pose)
+        8 => beast(Hide { fur: 0x7C4C30, belly: 0xA87850, ear: 1.6, snout: 6.0, tail: 0.0, bulk: 1.45, leg: 3.6, eye: 0xFFB040, k: 1.25 }, pose)
+        9 => beast(Hide { fur: 0x78809C, belly: 0xD8E0F0, ear: 5.0, bulk: 1.0, leg: 2.2, eye: 0x80E8FF }, pose)
+        11 => mule(pose)
+        13 => beast(Hide { fur: 0xC8D0DC, belly: 0xF0F4FF, mane: 0xE8ECF8, snout: 5.0, tail: 6.0, bulk: 1.5, leg: 3.2, eye: 0x60C8FF, horns: true, k: 1.7 }, pose)
+        14 => rocks()
+        15 => strongbox(false)
+        _ => person(outfit(id), person_pose)
+    }
+}
+
+// ---------------------------------------------------------------- crates
+
+/// The picture on a crate, on a 16 by 16 field.
+fn picture(mut c: gfx.Canvas, cargo: u8) {
+    match cargo {
+        1 => for x in [4i32, 9i32] {
+            c.rect(x, 7, x + 3, 13, 0xE8B048)
+            c.rect(x, 7, x + 1, 13, 0xFFE090)
+            c.rect(x, 12, x + 3, 13, 0x9C6420)
+            c.rect(x, 4, x + 3, 7, 0xC8CCD8)
+            c.dot(x + 1, 3, 0xE8ECF4)
+            c.dot(x, 5, 0xFFFFFF)
+        }
+        2 => {
+            for x in [3i32, 7i32, 11i32] { c.rect(x, 5, x + 3, 13, 0xF05040); c.rect(x, 5, x + 1, 13, 0xFF9C80); c.rect(x, 5, x + 3, 6, 0xFFD8B0) }
+            c.rect(3, 8, 14, 10, 0x4C2028)
+            c.dot(8, 4, 0xF0E0C0)
+            c.dot(9, 3, 0xF0E0C0)
+            c.ember(10, 2, 0xFFD040)
+        }
+        3 => {
+            c.rect(3, 4, 8, 9, 0xF8E070)
+            c.rect(4, 3, 7, 10, 0xF8E070)
+            c.rect(5, 5, 6, 8, 0x1C5054)
+            c.rect(8, 6, 14, 8, 0xF8E070)
+            c.rect(8, 7, 14, 8, 0xC89830)
+            c.rect(10, 8, 11, 10, 0xC89830)
+            c.rect(12, 8, 14, 11, 0xC89830)
+        }
+        4 => {
+            c.rect(3, 3, 6, 10, 0xE8E4F4)
+            c.rect(10, 3, 13, 10, 0xC0B8D8)
+            c.rect(4, 9, 12, 12, 0xD8D0E8)
+            c.rect(5, 11, 11, 13, 0xA89CC4)
+            for p in [(4i32, 5i32), (4i32, 8i32), (11i32, 5i32), (11i32, 8i32), (7i32, 11i32)] { c.dot(p.0, p.1, 0x3C2458) }
+        }
+        5 => {
+            c.ball(8.0, 8.4, 5.4, 5.0, 0xFFD040)
+            c.rect(7, 5, 9, 12, 0xB87818)
+            c.rect(6, 6, 7, 8, 0xB87818)
+            c.rect(9, 9, 10, 11, 0xB87818)
+            c.dot(5, 5, 0xFFFFE8)
+            c.dot(4, 6, 0xFFFFE8)
+        }
+        6 => {
+            c.rect(5, 3, 10, 10, 0xB06838)
+            c.rect(5, 3, 6, 10, 0xE09C60)
+            c.rect(5, 3, 10, 5, 0xF0D0A0)
+            c.rect(5, 9, 14, 12, 0xB06838)
+            c.rect(12, 9, 14, 10, 0xE09C60)
+            c.rect(5, 12, 7, 14, 0x4C2818)
+            c.rect(9, 12, 14, 13, 0x4C2818)
+            c.rect(3, 10, 5, 11, 0xF8E070)
+        }
+        8 => for p in [(5i32, 3i32, 11i32, 5i32), (10i32, 4i32, 12i32, 8i32), (4i32, 4i32, 6i32, 6i32), (7i32, 7i32, 11i32, 9i32), (7i32, 8i32, 9i32, 11i32), (7i32, 12i32, 9i32, 14i32)] {
+            for y in p.1..p.3 { for x in p.0..p.2 { c.ember(x, y, 0xFFF4C0) } }
+        }
+        _ => {
+            c.line(3.0, 5.0, 7.0, 7.0, 0x4C423E)
+            c.line(7.0, 7.0, 6.0, 12.0, 0x4C423E)
+            c.line(10.0, 3.0, 11.0, 8.0, 0x4C423E)
+            c.line(11.0, 8.0, 13.0, 10.0, 0x4C423E)
+            c.rect(4, 9, 5, 10, 0x9C908A)
+            c.rect(9, 11, 11, 12, 0x9C908A)
+        }
+    }
+}
+
+/// What comes out of a supply crate.
+fn item_picture(id: u8) -> gfx.Canvas {
+    let c = gfx.Canvas.new(16, 16)
+    match id {
+        0 => {
+            // A plunger box.
+            c.slab(2, 8, 14, 15, 0xC04838)
+            c.rect(2, 11, 14, 13, 0xF0D8A8)
+            c.rect(7, 3, 9, 8, 0xB0B4C0)
+            c.rect(3, 1, 13, 4, 0x8C5C3C)
+            c.rect(3, 1, 13, 2, 0xC88C58)
+        }
+        1 => {
+            c.rect(2, 1, 14, 15, 0xE8D0A0)
+            c.rect(2, 14, 14, 15, 0xB89868)
+            c.rect(4, 2, 12, 4, 0x6C3028)
+            c.rect(5, 6, 11, 11, 0xC89068)
+            c.rect(4, 6, 12, 7, 0x4C3028)
+            c.rect(6, 5, 10, 6, 0x4C3028)
+            c.dot(6, 8, 0x2C1818)
+            c.dot(9, 8, 0x2C1818)
+            c.rect(4, 12, 12, 13, 0x6C3028)
+        }
+        2 => {
+            for y in [4i32, 6i32, 8i32] { c.rect(5, y, 15, y + 1, 0xD0D4E0); c.rect(5, y + 1, 15, y + 2, 0x707890) }
+            c.rect(12, 3, 13, 11, 0xE8B048)
+            c.rect(2, 4, 6, 10, 0xE8B048)
+            c.ball(6.0, 12.0, 3.4, 3.4, 0x9C6038)
+            c.dot(6, 12, 0xF0E0C0)
+        }
+        3 => {
+            c.slab(3, 7, 11, 15, 0x4C80D0)
+            c.rect(3, 7, 11, 9, 0x5C3020)
+            c.rect(11, 9, 14, 10, 0x4C80D0)
+            c.rect(13, 9, 14, 13, 0x4C80D0)
+            c.rect(11, 12, 14, 13, 0x4C80D0)
+            for p in [(5i32, 5i32), (6i32, 4i32), (5i32, 3i32), (8i32, 5i32), (9i32, 4i32), (8i32, 3i32), (9i32, 2i32)] { c.dot(p.0, p.1, 0xF4F0F0) }
+        }
+        4 => {
+            for i in 0..48i32 {
+                let t = i.to_f32() * 0.1309
+                for r in [5.2f32, 4.2f32] { c.dot((8.0 + gfx.cos(t) * r).to_i32(), (6.4 + gfx.sin(t) * r * 0.8).to_i32(), if r > 5.0 { 0xE8C078 } else { 0xB08040 }) }
+            }
+            c.line(10.0, 10.0, 8.0, 15.0, 0xE8C078)
+            c.line(11.0, 10.0, 9.0, 15.0, 0xB08040)
+        }
+        5 => {
+            c.limb(4.0, 12.0, 10.0, 6.0, 2.0, 2.0, 0xE04858)
+            c.limb(10.0, 6.0, 12.0, 4.0, 2.0, 0.8, 0xF8E070)
+            c.line(4.0, 12.0, 1.0, 15.0, 0xC09060)
+            for p in [(3i32, 3i32), (2i32, 3i32), (4i32, 3i32), (3i32, 2i32), (3i32, 4i32), (13i32, 11i32), (12i32, 11i32), (14i32, 11i32), (13i32, 10i32), (13i32, 12i32)] { c.ember(p.0, p.1, 0xFFE070) }
+        }
+        6 => {
+            c.rect(7, 1, 9, 4, 0xC88C28)
+            c.ball(8.0, 9.0, 6.0, 6.0, 0xF0B838)
+            c.ball(8.0, 9.0, 4.4, 4.4, 0xFFF4E0)
+            c.line(8.0, 9.0, 8.0, 5.0, 0x3C2028)
+            c.line(8.0, 9.0, 10.0, 9.0, 0x3C2028)
+        }
+        _ => {
+            c.line(3.0, 14.0, 10.0, 7.0, 0x9CA0B0)
+            c.line(2.0, 14.0, 9.0, 7.0, 0x606478)
+            c.rect(1, 13, 4, 16, 0x8C5C3C)
+            for p in [(11i32, 1i32, 13i32, 9i32), (8i32, 4i32, 16i32, 6i32)] { for y in p.1..p.3 { for x in p.0..p.2 { c.ember(x, y, if x == 8 || x == 15 || y == 1 || y == 8 { 0xFF7030 } else { 0xFFC860 }) } } }
+        }
+    }
+    c.outline()
+    c
+}
+
+fn crate(cargo: u8) -> gfx.Canvas {
+    let c = gfx.Canvas.new(16, 16)
+    let k = cargo_colour(cargo)
+    c.rect(0, 0, 16, 16, gfx.tone(k, 0.42))
+    c.rect(1, 1, 15, 15, gfx.tone(k, 1.35))
+    c.rect(2, 2, 15, 15, gfx.tone(k, 0.62))
+    c.rect(2, 2, 14, 14, gfx.tone(k, 0.80))
+    if cargo != core.ROCK {
+        for y in [5i32, 9i32] { c.rect(2, y, 14, y + 1, gfx.tone(k, 0.70)) }
+        for p in [(1i32, 1i32), (14i32, 1i32), (1i32, 14i32), (14i32, 14i32)] { c.dot(p.0, p.1, 0xF0E4C0) }
+        // A dark rim lifts the picture off the crate.
+        let i = gfx.Canvas.new(16, 16)
+        picture(mut i, cargo)
+        i.outline()
+        for y in 1..15i32 { for x in 1..15i32 { let v = i.get(x, y); if v >> 24 == 128 { c.ember(x, y, v & 0xFFFFFF) } else { if v != 0 { c.dot(x, y, v & 0xFFFFFF) } } } }
+    } else { picture(mut c, cargo) }
+    c
+}
+
+fn icon(cargo: u8) -> gfx.Canvas {
+    let c = gfx.Canvas.new(16, 16)
+    picture(mut c, cargo)
+    c.outline()
+    c
+}
+
+// ---------------------------------------------------------------- props
+
+fn tuft(a: u32, n: i32) -> gfx.Canvas {
+    let c = gfx.Canvas.new(18, 12)
+    for i in 0..n {
+        let x = 3.0 + i.to_f32() * 12.0 / n.to_f32()
+        let lean = (gfx.hash(i, n) - 0.5) * 6.0
+        c.line(x, 11.0, x + lean, 2.0 + gfx.hash(i, 7) * 5.0, gfx.tone(a, 0.7 + gfx.hash(i, 3) * 0.6))
+    }
+    c
+}
+
+fn prop(id: u64) -> gfx.Canvas {
+    match id {
+        0 => {
+            let c = gfx.Canvas.new(40, 60)
+            let g: u32 = 0x4C8C54
+            c.limb(20.0, 8.0, 20.0, 58.0, 5.4, 6.0, g)
+            c.limb(9.0, 36.0, 18.0, 38.0, 3.6, 3.8, g)
+            c.limb(8.0, 22.0, 8.6, 36.0, 3.6, 3.8, g)
+            c.limb(22.0, 30.0, 32.0, 28.0, 3.6, 3.6, g)
+            c.limb(32.0, 14.0, 32.0, 28.0, 3.4, 3.6, g)
+            for y in 0..14i32 { for x in [17i32, 21i32] { c.dot(x, 5 + y * 4, 0xB8D890) } }
+            for y in 0..4i32 { c.dot(8, 22 + y * 4, 0xB8D890); c.dot(32, 13 + y * 4, 0xB8D890) }
+            c.ball(20.0, 3.0, 2.4, 2.0, 0xF07090)
+            c.outline()
+            c
+        }
+        1 => {
+            let c = gfx.Canvas.new(20, 18)
+            c.ball(10.0, 11.0, 8.6, 7.0, 0x5C9C5C)
+            for x in [5i32, 9i32, 13i32] { for y in 0..4i32 { c.dot(x, 6 + y * 3, 0xD8E8A8) } }
+            c.ball(10.0, 3.4, 2.6, 2.0, 0xF0C040)
+            c.outline()
+            c
+        }
+        2 => {
+            let c = gfx.Canvas.new(30, 20)
+            for b in [(8.0f32, 13.0f32, 6.4f32), (21.0f32, 13.0f32, 7.0f32), (14.0f32, 9.0f32, 7.0f32)] { c.ball(b.0, b.1, b.2, b.2 * 0.86, 0x7C8C4C) }
+            for i in 0..14i32 { c.dot(4 + (gfx.hash(i, 1) * 22.0).to_i32(), 4 + (gfx.hash(i, 2) * 12.0).to_i32(), 0xB4BC74) }
+            c.outline()
+            c
+        }
+        3 => tuft(0x9CA050, 7)
+        4 => {
+            let c = gfx.Canvas.new(28, 18)
+            let b: u32 = 0xF0E4C8
+            c.limb(9.0, 6.0, 2.0, 2.0, 2.0, 0.9, b)
+            c.limb(19.0, 6.0, 26.0, 2.0, 2.0, 0.9, b)
+            c.ball(14.0, 7.6, 6.0, 5.0, b)
+            c.limb(14.0, 9.0, 14.0, 15.0, 3.6, 2.4, b)
+            c.rect(10, 7, 12, 10, 0x3C2424)
+            c.rect(16, 7, 18, 10, 0x3C2424)
+            c.outline()
+            c
+        }
+        5 => {
+            let c = gfx.Canvas.new(22, 28)
+            c.limb(11.0, 9.0, 11.0, 26.0, 8.0, 8.0, 0x8C8C9C)
+            c.rect(3, 9, 19, 28, 0x7C7C8E)
+            c.rect(3, 9, 5, 28, 0xACACBC)
+            c.rect(17, 9, 19, 28, 0x545468)
+            for y in [10i32, 13i32, 16i32] { c.rect(7, y, 15, y + 1, 0x4C4C60) }
+            c.rect(3, 25, 8, 28, 0x5C7850)
+            c.outline()
+            c
+        }
+        6 => {
+            let c = gfx.Canvas.new(20, 30)
+            c.slab(8, 2, 12, 30, 0x7C6050)
+            c.slab(2, 8, 18, 12, 0x8C6C58)
+            c.outline()
+            c
+        }
+        7 => {
+            let c = gfx.Canvas.new(64, 74)
+            let w: u32 = 0x5C4848
+            c.limb(30.0, 72.0, 32.0, 40.0, 6.0, 4.4, w)
+            c.limb(32.0, 42.0, 18.0, 22.0, 4.0, 2.2, w)
+            c.limb(18.0, 22.0, 6.0, 16.0, 2.2, 0.9, w)
+            c.limb(18.0, 22.0, 20.0, 6.0, 2.0, 0.8, w)
+            c.limb(32.0, 42.0, 46.0, 26.0, 3.8, 2.2, w)
+            c.limb(46.0, 26.0, 60.0, 24.0, 2.0, 0.8, w)
+            c.limb(46.0, 26.0, 48.0, 8.0, 2.0, 0.8, w)
+            c.limb(38.0, 35.0, 34.0, 14.0, 1.8, 0.8, w)
+            c.outline()
+            c
+        }
+        8 => {
+            let c = gfx.Canvas.new(48, 80)
+            c.limb(24.0, 66.0, 24.0, 79.0, 3.4, 4.0, 0x6C4838)
+            for i in 0..5i32 {
+                let y = 66.0 - i.to_f32() * 12.0
+                let r = 21.0 - i.to_f32() * 3.8
+                for k in 0..5i32 { let x = (k.to_f32() - 2.0) / 2.0 * r; c.limb(24.0 + x * 0.35, y - 9.0, 24.0 + x, y - std.f32.abs(x) * 0.05, 4.6, 2.2, 0x3C6C68) }
+                for k in 0..4i32 { let x = (k.to_f32() - 1.5) / 2.0 * r; c.limb(24.0 + x * 0.5, y - 9.6, 24.0 + x * 1.1, y - 5.0, 2.4, 1.4, 0xE8F0FF) }
+            }
+            c.limb(24.0, 4.0, 24.0, 12.0, 0.9, 3.4, 0xE8F0FF)
+            c.outline()
+            c
+        }
+        9 => {
+            let c = gfx.Canvas.new(30, 30)
+            c.ball(15.0, 15.0, 13.6, 13.6, 0x8C5C38)
+            for y in 0..30i32 { for x in 0..30i32 { let d = std.f32.hypot(x.to_f32() - 14.5, y.to_f32() - 14.5); if d < 10.2 { c.rub(x, y) } } }
+            for i in 0..4i32 { let a = i.to_f32() * 0.785; c.limb(15.0 - gfx.cos(a) * 11.0, 15.0 - gfx.sin(a) * 11.0, 15.0 + gfx.cos(a) * 11.0, 15.0 + gfx.sin(a) * 11.0, 1.2, 1.2, 0x9C6C44) }
+            c.ball(15.0, 15.0, 3.4, 3.4, 0x6C4028)
+            c.outline()
+            c
+        }
+        10 => {
+            let c = gfx.Canvas.new(12, 18)
+            c.line(4.0, 3.0, 8.0, 3.0, 0x3C3038)
+            c.rect(3, 4, 9, 6, 0x5C4C50)
+            for y in 6..13i32 { for x in 3..9i32 { c.ember(x, y, if x > 4 && x < 8 && y > 7 { 0xFFF0A8 } else { 0xFFB850 }) } }
+            c.rect(2, 13, 10, 16, 0x5C4C50)
+            c.outline()
+            c
+        }
+        11 => {
+            let c = gfx.Canvas.new(96, 34)
+            for b in [(20.0f32, 22.0f32, 15.0f32), (40.0f32, 15.0f32, 17.0f32), (60.0f32, 19.0f32, 16.0f32), (78.0f32, 24.0f32, 12.0f32)] { c.ball(b.0, b.1, b.2, b.2 * 0.78, 0xE8E4F0) }
+            for y in 28..34i32 { for x in 0..96i32 { c.rub(x, y) } }
+            c
+        }
+        12 => tuft(0xC89C58, 8)
+        13 => tuft(0xD0DCF0, 6)
+        14 => {
+            let c = gfx.Canvas.new(22, 10)
+            c.ball(6.0, 6.0, 4.4, 3.4, 0xA08C80)
+            c.ball(15.0, 7.0, 3.4, 2.4, 0x8C7870)
+            c.outline()
+            c
+        }
+        15 => {
+            let c = gfx.Canvas.new(26, 26)
+            for i in 0..26i32 {
+                let a = gfx.hash(i, 5) * 6.28
+                let b = a + 1.6 + gfx.hash(i, 6) * 2.4
+                let r = 11.0
+                c.line(13.0 + gfx.cos(a) * r, 13.0 + gfx.sin(a) * r, 13.0 + gfx.cos(b) * r, 13.0 + gfx.sin(b) * r, gfx.tone(0xB08448, 0.6 + gfx.hash(i, 8) * 0.7))
+            }
+            c
+        }
+        16 => {
+            let c = gfx.Canvas.new(20, 24)
+            c.limb(10.0, 6.0, 10.0, 18.0, 7.4, 7.4, 0x9C6438)
+            c.rect(3, 5, 17, 7, 0x4C4C5C)
+            c.rect(3, 16, 17, 18, 0x4C4C5C)
+            c.outline()
+            c
+        }
+        17 | 18 => {
+            let c = gfx.Canvas.new(24, 30)
+            c.limb(4.0, 27.0, 20.0, 25.0, 2.0, 2.0, 0x6C4428)
+            c.limb(4.0, 25.0, 20.0, 27.0, 2.0, 2.0, 0x7C5030)
+            let f = id.to_i32()
+            for y in 4..25i32 {
+                let t = (25 - y).to_f32() / 21.0
+                let w = (1.0 - t) * 7.0 * (0.8 + 0.4 * gfx.hash(y, f))
+                let m = 12.0 + gfx.sin(y.to_f32() * 0.6 + f.to_f32() * 2.4) * 2.4 * t
+                for x in (m - w).to_i32()..(m + w).to_i32() + 1 {
+                    let d = std.f32.abs(x.to_f32() - m) / std.f32.max(w, 0.5)
+                    c.ember(x, y, if d < 0.35 && t < 0.5 { 0xFFF4B0 } else { if d < 0.75 { 0xFFB038 } else { 0xF05820 } })
+                }
+            }
+            c
+        }
+        _ => strongbox(true)
+    }
+}
+
+// ---------------------------------------------------------------- the lot
+
+pub fn paint_all(mut s: gfx.Sheet) -> Art {
+    let hero: Vec<gfx.Spr> = []
+    for pose in 0..11i32 { hero.push(s.add(person(rider(), pose))) }
+    hero.push(s.add(person(Outfit { tool: EMPTY_HAND, ..rider() }, 9)))
+    let foes: Vec<gfx.Spr> = []
+    for id in 0..16u8 { for pose in 0..4i32 { foes.push(s.add(foe_frame(id, pose))) } }
+    let folk: Vec<gfx.Spr> = []
+    for i in 0..8u8 { for pose in [6i32, 7i32] { folk.push(s.add(person(resident(i), pose))) } }
+    let tiles: Vec<gfx.Spr> = []
+    let icons: Vec<gfx.Spr> = []
+    for c in 0..9u8 {
+        tiles.push(s.add(crate(std.num.max(c, 1))))
+        icons.push(s.add(icon(std.num.max(c, 1))))
+    }
+    let items: Vec<gfx.Spr> = []
+    for id in 0..core.ITEMS { items.push(s.add(item_picture(id))) }
+    let props: Vec<gfx.Spr> = []
+    for id in 0..20u64 { props.push(s.add(prop(id))) }
+
+    let g = gfx.Canvas.new(16, 16)
+    for i in 0..16i32 { if i % 4 != 3 { for p in [(i, 0i32), (15 - i, 15i32), (0i32, 15 - i), (15i32, i)] { g.dot(p.0, p.1, 0xFFFFFF) } } }
+    let gilt = gfx.Canvas.new(16, 16)
+    for i in 0..16i32 { for p in [(i, 0i32), (i, 15i32), (0i32, i), (15i32, i), (i, 1i32), (1i32, i)] { gilt.ember(p.0, p.1, if (p.0 + p.1) % 5 < 2 { 0xFFF8C0 } else { 0xF0A820 }) } }
+    let rocket = gfx.Canvas.new(16, 16)
+    for i in 1..15i32 { for w in 7i32..9i32 { rocket.ember(i, w, 0xFFFFFF); rocket.ember(w, i, 0xFFFFFF) } }
+    for i in 0..4i32 {
+        for w in -i..i + 2 {
+            rocket.ember(i, 7 + w, 0xFFD040)
+            rocket.ember(15 - i, 7 + w, 0xFFD040)
+            rocket.ember(7 + w, i, 0xFFD040)
+            rocket.ember(7 + w, 15 - i, 0xFFD040)
+        }
+    }
+    let keg = gfx.Canvas.new(16, 16)
+    keg.ball(7.5, 8.5, 6.6, 6.6, 0x2C2838)
+    keg.ember(5, 6, 0xF0F0FF)
+    keg.ember(6, 5, 0xF0F0FF)
+    keg.rect(9, 2, 11, 5, 0x9C7048)
+    keg.rect(11, 1, 13, 3, 0xF0E0C0)
+    keg.ember(12, 0, 0xFFE060)
+    keg.ember(13, 0, 0xFF8030)
+    let dusty = gfx.Canvas.new(16, 16)
+    dusty.rect(0, 0, 16, 16, 0x5C4A38)
+    for y in 1..15i32 { for x in 1..15i32 { dusty.dot(x, y, if gfx.hash(x / 2, y / 2) > 0.6 { 0xA88C64 } else { 0x9C8058 }) } }
+    let puff = gfx.Canvas.new(12, 12)
+    puff.ball(6.0, 6.0, 5.4, 5.4, 0xFFFFFF)
+    let chip = gfx.Canvas.new(3, 3)
+    chip.rect(0, 0, 3, 3, 0xFFFFFF)
+    let stick = gfx.Canvas.new(18, 8)
+    stick.limb(3.0, 5.0, 12.0, 5.0, 2.0, 2.0, 0xE04838)
+    stick.line(13.0, 4.0, 15.0, 2.0, 0xF0E0C0)
+    stick.ember(16, 1, 0xFFE060)
+    stick.ember(16, 2, 0xFF8030)
+    stick.outline()
+    let coin = gfx.Canvas.new(8, 8)
+    coin.ball(4.0, 4.0, 3.0, 3.0, 0xFFCC38)
+    coin.outline()
+    Art {
+        hero, foes, folk, tiles, icons, items, props
+        ghost: s.add(g), gilt: s.add(gilt), keg: s.add(keg), rocket: s.add(rocket), dusty: s.add(dusty)
+        puff: s.add(puff), chip: s.add(chip), stick: s.add(stick), coin: s.add(coin), full: s.full
+    }
+}
+
+/// Saves the sheet as a picture, to look the sprites over.
+pub fn proof(s: gfx.Sheet) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("P6\n${gfx.SHEET_W} ${gfx.SHEET_H}\n255\n")
+    for i in 0..(gfx.SHEET_W * gfx.SHEET_H).to_u64() {
+        let a = s.px[i * 4 + 3]
+        for k in 0..3u64 { out.push_byte(if a == 0 { 96 } else { s.px[i * 4 + k] }) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,249 @@
+/// Pixel art made at startup: a canvas with a lit brush, and the sheet every sprite is packed on.
+namespace gfx
+
+pub const SHEET_W: i32 = 2048
+pub const SHEET_H: i32 = 1024
+
+/// Colours are `0xRRGGBB`; the top byte is 0 for clear, 255 for paint and 128 for paint that glows.
+pub struct Canvas {
+    w: i32
+    h: i32
+    px: Vec<u32>
+    /// Scale and offset for `ball`, `limb` and `bar`, so one drawing can come in several sizes and bob.
+    k: f32 = 1.0
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+}
+
+const PAINT: u32 = 0xFF000000
+const GLOWS: u32 = 0x80000000
+
+pub fn Canvas.new(w: i32, h: i32) -> Canvas { Canvas { w, h, px: Vec.filled((w * h).to_u64(), 0) } }
+
+pub fn Canvas.get(c: Canvas, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= c.w || y >= c.h { 0 } else { c.px[(y * c.w + x).to_u64()] }
+}
+
+fn Canvas.raw(mut c: Canvas, x: i32, y: i32, v: u32) {
+    if x >= 0 && y >= 0 && x < c.w && y < c.h { c.px[(y * c.w + x).to_u64()] = v }
+}
+
+pub fn Canvas.dot(mut c: Canvas, x: i32, y: i32, col: u32) { c.raw(x, y, PAINT | col) }
+pub fn Canvas.ember(mut c: Canvas, x: i32, y: i32, col: u32) { c.raw(x, y, GLOWS | col) }
+pub fn Canvas.rub(mut c: Canvas, x: i32, y: i32) { c.raw(x, y, 0) }
+
+/// Darker leans to violet and lighter to yellow, the way a painter mixes shadow and sun.
+pub fn tone(col: u32, k: f32) -> u32 {
+    let r = ((col >> 16) & 255).to_f32()
+    let g = ((col >> 8) & 255).to_f32()
+    let b = (col & 255).to_f32()
+    let d = k - 1.0
+    let q = if d < 0.0 { (r * (1.0 + d * 1.05), g * (1.0 + d * 1.12), b * (1.0 + d * 0.82)) } else { (r + (255.0 - r) * d * 0.95, g + (250.0 - g) * d * 0.85, b + (215.0 - b) * d * 0.55) }
+    (byte(q.0) << 16) | (byte(q.1) << 8) | byte(q.2)
+}
+
+fn byte(v: f32) -> u32 { std.f32.min(std.f32.max(v, 0.0), 255.0).to_u32() }
+
+/// Three or four flat tones, light from the upper left.
+fn lit_tone(nx: f32, ny: f32) -> f32 {
+    let nz = std.f32.sqrt(std.f32.max(1.0 - nx * nx - ny * ny, 0.0))
+    let l = nx * -0.45 + ny * -0.66 + nz * 0.60
+    if l > 0.80 { 1.28 } else { if l > 0.34 { 1.0 } else { if l > -0.06 { 0.74 } else { 0.52 } } }
+}
+
+pub fn Canvas.ball(mut c: Canvas, x0: f32, y0: f32, r0: f32, r1: f32, col: u32) {
+    let cx = (x0 + c.ox) * c.k
+    let cy = (y0 + c.oy) * c.k
+    let rx = r0 * c.k
+    let ry = r1 * c.k
+    for y in std.f32.floor(cy - ry).to_i32()..std.f32.ceil(cy + ry).to_i32() + 1 {
+        for x in std.f32.floor(cx - rx).to_i32()..std.f32.ceil(cx + rx).to_i32() + 1 {
+            let nx = (x.to_f32() + 0.5 - cx) / rx
+            let ny = (y.to_f32() + 0.5 - cy) / ry
+            if nx * nx + ny * ny <= 1.0 { c.dot(x, y, tone(col, lit_tone(nx, ny))) }
+        }
+    }
+}
+
+/// A round-ended rod that can taper.
+pub fn Canvas.limb(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, r0: f32, r1: f32, col: u32) {
+    let ax = (x0 + c.ox) * c.k
+    let ay = (y0 + c.oy) * c.k
+    let bx = (x1 + c.ox) * c.k
+    let by = (y1 + c.oy) * c.k
+    let ra = r0 * c.k
+    let rb = r1 * c.k
+    let m = std.f32.max(ra, rb)
+    let dx = bx - ax
+    let dy = by - ay
+    let l = std.f32.max(dx * dx + dy * dy, 0.0001)
+    for y in std.f32.floor(std.f32.min(ay, by) - m).to_i32()..std.f32.ceil(std.f32.max(ay, by) + m).to_i32() + 1 {
+        for x in std.f32.floor(std.f32.min(ax, bx) - m).to_i32()..std.f32.ceil(std.f32.max(ax, bx) + m).to_i32() + 1 {
+            let px = x.to_f32() + 0.5 - ax
+            let py = y.to_f32() + 0.5 - ay
+            let t = unit((px * dx + py * dy) / l)
+            let r = ra + (rb - ra) * t
+            let ox = (px - dx * t) / r
+            let oy = (py - dy * t) / r
+            if ox * ox + oy * oy <= 1.0 { c.dot(x, y, tone(col, lit_tone(ox, oy))) }
+        }
+    }
+}
+
+/// A flat rectangle; `x1` and `y1` are the first pixels outside it.
+pub fn Canvas.rect(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32, col: u32) {
+    for y in y0..y1 { for x in x0..x1 { c.dot(x, y, col) } }
+}
+
+/// A flat rectangle that follows the canvas's scale and offset.
+pub fn Canvas.bar(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: u32) {
+    let f = std.f32.round((x0 + c.ox) * c.k).to_i32()
+    let t = std.f32.round((y0 + c.oy) * c.k).to_i32()
+    c.rect(f, t, std.num.max(std.f32.round((x1 + c.ox) * c.k).to_i32(), f + 1), std.num.max(std.f32.round((y1 + c.oy) * c.k).to_i32(), t + 1), col)
+}
+
+/// The same, shining.
+pub fn Canvas.coal(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, col: u32) {
+    for y in std.f32.round((y0 + c.oy) * c.k).to_i32()..std.f32.round((y1 + c.oy) * c.k).to_i32() {
+        for x in std.f32.round((x0 + c.ox) * c.k).to_i32()..std.f32.round((x1 + c.ox) * c.k).to_i32() { c.ember(x, y, col) }
+    }
+}
+
+/// A rectangle with a lit top and left and a shaded foot.
+pub fn Canvas.slab(mut c: Canvas, x0: i32, y0: i32, x1: i32, y1: i32, col: u32) {
+    c.rect(x0, y0, x1, y1, col)
+    for x in x0..x1 { c.dot(x, y0, tone(col, 1.25)); c.dot(x, y1 - 1, tone(col, 0.68)) }
+    for y in y0 + 1..y1 - 1 { c.dot(x1 - 1, y, tone(col, 0.80)) }
+}
+
+pub fn Canvas.line(mut c: Canvas, ax: f32, ay: f32, bx: f32, by: f32, col: u32) {
+    let n = std.f32.ceil(std.f32.max(std.f32.abs(bx - ax), std.f32.abs(by - ay))).to_i32()
+    for i in 0..=n {
+        let t = if n == 0 { 0.0f32 } else { i.to_f32() / n.to_f32() }
+        c.dot(std.f32.floor(ax + (bx - ax) * t).to_i32(), std.f32.floor(ay + (by - ay) * t).to_i32(), col)
+    }
+}
+
+/// Rows of text as pixels: each letter looks up a colour, a space or a dot is clear.
+pub fn Canvas.stamp(mut c: Canvas, x: i32, y: i32, rows: Vec<str>, key: str, cols: Vec<u32>) {
+    for j in 0..rows.len() {
+        for i in 0..rows[j].len() {
+            let ch = rows[j].byte(i)
+            for k in 0..key.len() { if key.byte(k) == ch { c.dot(x + i.to_i32(), y + j.to_i32(), cols[k]) } }
+        }
+    }
+}
+
+/// Runs a dark line round everything painted, in a deep shade of whatever it touches.
+pub fn Canvas.outline(mut c: Canvas) {
+    let was = c.px.clone()
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if was[(y * c.w + x).to_u64()] == 0 {
+                let near: u32 = 0
+                for d in [(0i32, 1i32), (1i32, 0i32), (-1i32, 0i32), (0i32, -1i32)] {
+                    let i = x + d.0
+                    let j = y + d.1
+                    if i >= 0 && j >= 0 && i < c.w && j < c.h {
+                        let v = was[(j * c.w + i).to_u64()]
+                        if v >> 24 == 255 { near = v }
+                    }
+                }
+                if near != 0 { c.dot(x, y, tone(near & 0xFFFFFF, 0.30)) }
+            }
+        }
+    }
+}
+
+/// Where a sprite lies on the sheet, and its size in pixels.
+@derive(Copy)
+pub struct Spr { u0: f32, v0: f32, u1: f32, v1: f32, w: f32, h: f32 }
+
+pub struct Sheet {
+    px: Vec<u8>
+    x: i32 = 0
+    y: i32 = 0
+    row: i32 = 0
+    /// Set when something no longer fits.
+    full: bool = false
+    white: Spr
+    glyphs: Vec<Spr>
+}
+
+pub fn Sheet.new() -> Sheet {
+    let none = Spr { u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, w: 0.0, h: 0.0 }
+    let s = Sheet { px: Vec.filled((SHEET_W * SHEET_H * 4).to_u64(), 0), white: none, glyphs: [] }
+    let dot = Canvas.new(4, 4)
+    dot.rect(0, 0, 4, 4, 0xFFFFFF)
+    let w = s.add(dot)
+    // Sample well inside it, so nothing leaks in from next door.
+    s.white = Spr { u0: w.u0 + 1.0 / SHEET_W.to_f32(), v0: w.v0 + 1.0 / SHEET_H.to_f32(), u1: w.u1 - 1.0 / SHEET_W.to_f32(), v1: w.v1 - 1.0 / SHEET_H.to_f32(), w: 1.0, h: 1.0 }
+    s.letters()
+    s
+}
+
+pub fn Sheet.add(mut s: Sheet, c: Canvas) -> Spr {
+    if s.x + c.w + 1 > SHEET_W {
+        s.x = 0
+        s.y += s.row + 1
+        s.row = 0
+    }
+    if s.y + c.h > SHEET_H { s.full = true; return s.white }
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let v = c.px[(y * c.w + x).to_u64()]
+            let at = (((s.y + y) * SHEET_W + s.x + x) * 4).to_u64()
+            s.px[at] = ((v >> 16) & 255).to_u8()
+            s.px[at + 1] = ((v >> 8) & 255).to_u8()
+            s.px[at + 2] = (v & 255).to_u8()
+            s.px[at + 3] = (v >> 24).to_u8()
+        }
+    }
+    let o = Spr {
+        u0: s.x.to_f32() / SHEET_W.to_f32(), v0: s.y.to_f32() / SHEET_H.to_f32()
+        u1: (s.x + c.w).to_f32() / SHEET_W.to_f32(), v1: (s.y + c.h).to_f32() / SHEET_H.to_f32()
+        w: c.w.to_f32(), h: c.h.to_f32()
+    }
+    s.x += c.w + 1
+    s.row = std.num.max(s.row, c.h)
+    o
+}
+
+// ---------------------------------------------------------------- letters
+
+/// Five columns to a letter from space to z, two hex digits each, top pixel in the lowest bit.
+const LETTERS: str = """
+0000000000 00005F0000 0007000700 147F147F14 242A7F2A12 2313086462 3649552250 0000070000 001C224100 0041221C00 14083E0814 08083E0808 0050300000 0008080800 0060600000 2010080402
+3E5149453E 00427F4000 4261514946 2141454B31 1814127F10 2745454539 3C4A494930 0171090503 3649494936 064949291E 0036360000 0056360000 0814224100 1414141414 0041221408 0201510906
+324979413E 7E1111117E 7F49494936 3E41414122 7F4141221C 7F49494941 7F09090901 3E4149497A 7F0808087F 00417F4100 2040413F01 7F08142241 7F40404040 7F020C027F 7F0408107F 3E4141413E
+7F09090906 3E4151215E 7F09192946 4649494931 01017F0101 3F4040403F 1F2040201F 3F4038403F 6314081463 0708700807 6151494543 007F414100 0204081020 0041417F00 0402010204 4040404040
+0001020400 2054545478 7F48444438 3844444420 384444487F 3854545418 087E090102 0C5252523E 7F08040478 00447D4000 2040443D00 7F10284400 00417F4000 7C04180478 7C08040478 3844444438
+7C14141408 081414187C 7C08040408 4854545420 043F444020 3C4040207C 1C2040201C 3C4030403C 4428102844 0C5050503C 4464544C44
+"""
+
+fn nibble(b: u8) -> u8 { if b >= 'A' { b - 'A' + 10 } else { b - '0' } }
+
+/// The seven-high shape of a letter, as columns of bits with the blank ones trimmed off.
+pub fn letter(ch: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if ch <= 32 || ch > 122 { return out }
+    let at = (ch - 32).to_u64() * 11 
+    let text = LETTERS.trim()
+    for i in 0..5u64 {
+        let v = nibble(text.byte(at + i * 2)) * 16 + nibble(text.byte(at + i * 2 + 1))
+        if v != 0 || ch == '"' && i == 2 { out.push(v) }
+    }
+    out
+}
+
+fn Sheet.letters(mut s: Sheet) {
+    for ch in 32..123u8 {
+        let cols = letter(ch)
+        let c = Canvas.new(std.num.max(cols.len().to_i32(), 1), 8)
+        for x in 0..cols.len() {
+            for y in 0..8i32 { if (cols[x].to_i32() >> y) & 1 == 1 { c.dot(x.to_i32(), y, 0xFFFFFF) } }
+        }
+        let g = s.add(c)
+        s.glyphs.push(g)
+    }
+}

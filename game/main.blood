@@ -1,0 +1,155 @@
+/// The shell: a window, a clock, keys, and the loop that joins them.
+namespace game
+
+fn word(b: [u32], at: u64) -> u32 { (b[at / 4] >> ((at % 4) * 8).to_u32()) & 255 }
+
+/// Scancodes, so the layout follows the hand and not the language.
+fn Hands.key(mut h: Hands, code: u32, down: bool) {
+    match code {
+        4 | 80 => { h.k.left = down; if down { h.k.left_hit = true } }
+        7 | 79 => { h.k.right = down; if down { h.k.right_hit = true } }
+        22 | 81 => h.k.down = down
+        _ => {}
+    }
+    if !down { return }
+    match code {
+        4 | 80 => h.acts.push(.Left)
+        7 | 79 => h.acts.push(.Right)
+        26 | 82 | 27 => h.acts.push(.Turn)
+        29 | 224 => h.acts.push(.Back)
+        44 => { h.acts.push(.Drop); h.acts.push(.Confirm) }
+        40 | 88 => h.acts.push(.Confirm)
+        6 | 225 | 229 => h.acts.push(.Item { slot: 3 })
+        30 | 31 | 32 => h.acts.push(.Item { slot: (code - 30).to_u64() })
+        _ => {}
+    }
+    match code {
+        26 | 82 => { h.k.cw = true; h.up = true }
+        27 => h.k.cw = true
+        29 | 224 => h.k.ccw = true
+        44 => { h.k.drop = true; h.k.confirm = true }
+        40 | 88 => h.k.confirm = true
+        19 => h.pause = true
+        41 => h.escape = true
+        16 => h.mute = true
+        25 => h.calm = true
+        68 => h.full = true
+        30 | 31 | 32 => h.pick = (code - 29).to_i32()
+        _ => {}
+    }
+}
+
+fn Hands.button(mut h: Hands, code: u32, down: bool) {
+    match code {
+        13 => h.key(80, down)
+        14 => h.key(79, down)
+        12 => h.key(81, down)
+        _ => {}
+    }
+    if !down { return }
+    match code {
+        0 => { h.k.confirm = true; h.acts.push(.Turn); h.acts.push(.Confirm) }
+        1 | 2 => h.acts.push(.Back)
+        9 => h.acts.push(.Item { slot: 0 })
+        3 => h.acts.push(.Item { slot: 1 })
+        10 => h.acts.push(.Item { slot: 2 })
+        11 => { h.up = true; h.acts.push(.Drop) }
+        6 => h.pause = true
+        4 => h.escape = true
+        _ => {}
+    }
+}
+
+/// Forgets presses but keeps what is held.
+fn Hands.next(h: Hands) -> Hands { Hands { k: core.Keys { left: h.k.left, right: h.k.right, down: h.k.down } } }
+
+fn read_events(mut a: App) needs { gfx.Sdl } {
+    let h = a.hands.next()
+    let e: Vec<u32> = Vec.filled(16, 0)
+    while gfx.Sdl.poll(mut e) != 0 {
+        match e[0] {
+            0x100 => a.quit = true
+            // Losing the window's focus lets go of every key, and pauses a ride.
+            0x200 => if word(e, 12) == 13 { h = Hands { k: core.Keys {} }; if a.screen == .Ride && a.run.stage != .Over && !a.run.choosing() && !a.lesson { a.paused = true } }
+            0x300 => if word(e, 13) == 0 { h.key(e[4], true) }
+            0x301 => h.key(e[4], false)
+            0x650 => h.button(word(e, 12), true)
+            0x651 => h.button(word(e, 12), false)
+            0x653 => { let _ = gfx.Sdl.pad(e[2].to_i32()) }
+            _ => {}
+        }
+    }
+    a.hands = h
+}
+
+test "holding left outlasts the frame but the press does not" {
+    let h = Hands { k: core.Keys {} }
+    h.key(80, true)
+    assert h.k.left && h.k.left_hit
+    let n = h.next()
+    assert n.k.left && !n.k.left_hit
+    n.key(80, false)
+    assert !n.k.left
+}
+
+fn play(seed: u64) -> u8 needs { gfx.Sdl, gfx.Gl, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let sheet = gfx.Sheet.new()
+    let art = paint_all(mut sheet)
+    match move gfx.Gfx.open(1600, 900, false, sheet) {
+        .None => {
+            std.sys.Stdio.eprintln("Cubedrop needs a display with OpenGL 3.3.")
+            return 1
+        }
+        .Some(g) => {
+            let place = save_place()
+            let text: str = ""
+            match move read_save(place) {
+                .Some(s) => text = s
+                .None => {
+                    std.sys.Stdio.eprintln("could not read $place; leaving it alone and not saving this session")
+                    place = ""
+                }
+            }
+            let rate = gfx.Sdl.tick_rate().to_f64()
+            let last = gfx.Sdl.ticks()
+            let a = App.new(move art, core.Save.decode(text), place, if seed == 0 { last } else { seed }, move audio.Mixer.open(true))
+            let _ = gfx.Sdl.cursor(0)
+            gfx.Sdl.no_typing()
+            while !a.quit {
+                read_events(mut a)
+                if a.hands.full {
+                    a.full = !a.full
+                    let _ = gfx.Sdl.fullscreen(g.win, if a.full { 0x1001 } else { 0 })
+                }
+                g.fit()
+                let now = gfx.Sdl.ticks()
+                let dt = ((now - last).to_f64() / rate).to_f32()
+                last = now
+                // A stall must not become a leap.
+                a.step(mut g, std.f32.min(dt, 0.05))
+                g.finish()
+                a.mix.pump()
+                gfx.Sdl.swap(g.win)
+                a.keep()
+                // A driver that ignores vsync would otherwise spin.
+                if dt < 0.002 { gfx.Sdl.delay(3) }
+            }
+            a.keep()
+            gfx.Sdl.quit()
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, gfx.Sdl, gfx.Gl } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--shots" { return shots(args[1]) }
+        if args.len() == 2 && args[0] == "--seed" { return play(std.num.parse_u64(args[1]) ?? 0) }
+        if args.len() > 0 {
+            std.sys.Stdio.eprintln("usage: cubedrop [--seed N | --shots DIR]")
+            return 2
+        }
+        play(0)
+    }
+}

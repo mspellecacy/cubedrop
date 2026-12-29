@@ -1,0 +1,221 @@
+namespace gfx
+
+const LIGHT_LIB: str = """
+#version 330 core
+uniform vec3 eye; uniform float time; uniform vec3 sun; uniform vec3 lamp; uniform vec3 sky; uniform vec3 earth;
+uniform vec4 fog; uniform vec4 lp[16]; uniform vec4 lc[16]; uniform int ln; uniform sampler2DShadow shadow;
+float hash(vec2 q){ q=fract(q*vec2(123.34,456.21)); q+=dot(q,q+45.32); return fract(q.x*q.y); }
+float noise(vec2 q){ vec2 i=floor(q), f=fract(q); f=f*f*(3.0-2.0*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+float shade(vec4 sp, float nl){
+  vec3 s=sp.xyz/sp.w*0.5+0.5; if(s.x<0.0||s.y<0.0||s.x>1.0||s.y>1.0||s.z>1.0) return 1.0;
+  float b=0.0010+0.0024*(1.0-nl), k=0.0;
+  for(int i=0;i<9;i++){ vec2 o=vec2(float(i%3)-1.0,float(i/3)-1.0)/2600.0; k+=texture(shadow,vec3(s.xy+o,s.z-b)); }
+  return k/9.0;
+}
+// Lamps light flat pixel art from every side, so they only half care which way it faces.
+vec3 lamps(vec3 n, vec3 wp, float soft){
+  vec3 c=vec3(0.0);
+  for(int i=0;i<ln;i++){ vec3 d=lp[i].xyz-wp; float l=length(d), a=max(1.0-l/lp[i].w,0.0); c+=lc[i].rgb*a*a*mix(max(dot(n,d/max(l,0.001)),0.0),1.0,soft); }
+  return c;
+}
+vec3 haze(vec3 c, vec3 wp){ float d=max(length(wp-eye)-30.0,0.0); return mix(fog.rgb,c,exp(-d*fog.w)); }
+"""
+
+const SPRITE_VS: str = """
+#version 330 core
+layout(location=0) in vec3 p; layout(location=1) in vec3 nn;
+layout(location=2) in vec3 ip; layout(location=3) in vec4 is; layout(location=4) in vec4 iq; layout(location=5) in vec4 iu; layout(location=6) in vec4 ic;
+uniform mat4 vp; uniform mat4 svp;
+out vec2 uv; out vec3 wn; out vec3 wp; flat out vec4 tint; flat out float hot; out vec4 sp;
+vec3 rot(vec4 q, vec3 v){ return v+2.0*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
+void main(){
+  vec3 v=vec3(p.xy*is.xy,0.0); hot=is.w;
+  uv=vec2(mix(iu.x,iu.z,p.x+0.5),mix(iu.w,iu.y,p.y+0.5)); tint=ic; wn=rot(iq,vec3(0,0,1)); wp=rot(iq,v)+ip;
+  sp=svp*vec4(wp,1.0); gl_Position=vp*vec4(wp,1.0);
+}
+"""
+
+const SPRITE_FS: str = """
+in vec2 uv; in vec3 wn; in vec3 wp; flat in vec4 tint; flat in float hot; in vec4 sp;
+uniform sampler2D sheet;
+out vec4 o;
+void main(){
+  vec4 t=texture(sheet,uv); if(t.a<0.25) discard;
+  vec3 k=pow(t.rgb,vec3(2.2))*tint.rgb;
+  vec3 n=normalize(wn+vec3(0,0.55,0));
+  float sh=shade(sp,0.6);
+  vec3 c=k*(lamp*(max(dot(n,sun),0.0)*0.55+0.42)*sh+mix(earth,sky,0.7)+lamps(n,wp,0.6));
+  // The sun catches the top edge of every sprite.
+  float up=texture(sheet,uv-vec2(0.0,1.0/1024.0)).a; if(up<0.25) c+=(k+0.10)*lamp*0.55*sh;
+  if(t.a<0.75) c=k*3.2;
+  c=mix(c,k*2.2,clamp(hot,0.0,1.0));
+  c=mix(c,vec3(2.4,2.2,1.9),tint.a);
+  o=vec4(haze(c,wp),1.0);
+}
+"""
+
+const SPRITE_SHADOW_FS: str = """
+#version 330 core
+in vec2 uv; uniform sampler2D sheet;
+void main(){ if(texture(sheet,uv).a<0.25) discard; }
+"""
+
+const BOX_VS: str = """
+#version 330 core
+layout(location=0) in vec3 p; layout(location=1) in vec3 nn;
+layout(location=2) in vec3 ip; layout(location=3) in vec4 is; layout(location=4) in vec4 iq; layout(location=5) in vec4 iu; layout(location=6) in vec4 ic;
+uniform mat4 vp; uniform mat4 svp;
+out vec3 loc; out vec3 ln_; out vec3 wn; out vec3 wp; flat out vec4 ca; flat out vec4 cb; flat out float mat; flat out vec3 half_; flat out float seed; out vec4 sp;
+vec3 rot(vec4 q, vec3 v){ return v+2.0*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
+void main(){
+  vec3 l=p*is.xyz; half_=is.xyz*0.5; loc=l+half_; ln_=nn; ca=iu; cb=ic; mat=is.w; wn=rot(iq,nn); wp=rot(iq,l)+ip;
+  seed=floor(iu.a*64.0); sp=svp*vec4(wp,1.0); gl_Position=vp*vec4(wp,1.0);
+}
+"""
+
+/// Every surface is textured in code on a grid of sixteen texels to the unit, to match the sprites.
+const BOX_FS: str = """
+in vec3 loc; in vec3 ln_; in vec3 wn; in vec3 wp; flat in vec4 ca; flat in vec4 cb; flat in float mat; flat in vec3 half_; flat in float seed; in vec4 sp;
+uniform float slide; out vec4 o;
+float steps(float t, float n){ return floor(clamp(t,0.0,0.999)*n)/(n-1.0); }
+void main(){
+  int m=int(mat+0.5); vec3 a=abs(ln_);
+  vec2 q = a.z>0.5 ? loc.xy : (a.y>0.5 ? loc.xz : loc.zy);
+  vec2 full = 2.0*(a.z>0.5 ? half_.xy : (a.y>0.5 ? half_.xz : half_.zy));
+  vec2 p=floor(q*16.0+0.001), P=floor(full*16.0+0.001); vec2 s=p+seed*17.0;
+  vec3 A=ca.rgb, B=cb.rgb, k=A; vec3 n=normalize(wn); float g=hash(s+3.0);
+  bool top=a.y>0.5;
+  // Ground runs on without a seam from one slab to the next.
+  if(m==3||m==10||(m==4&&seed>62.0)) s=floor(vec2(a.x>0.5?wp.z:wp.x+slide,top?wp.z:wp.y)*16.0+0.001);
+  if(m==0){ k=A*(0.94+0.10*steps(g,3.0)); }
+  if(m==1||m==2){
+    // Boards: 1 lies them flat, 2 stands them up.
+    vec2 b = m==1 ? p.yx : p.xy; float w=5.0, i=floor(b.x/w); vec2 r=vec2(i,floor((b.y+hash(vec2(i,seed))*40.0)/44.0));
+    k=mix(A,B,steps(hash(r+seed),4.0)*0.6+steps(noise(vec2(b.x*1.3,b.y*0.13)+r*9.0),4.0)*0.4);
+    if(mod(b.x,w)<0.5) k*=0.52; else if(mod(b.x,w)>w-1.5) k*=1.10;
+    if(mod(b.y+hash(vec2(i,seed))*40.0,44.0)<1.0) k*=0.55;
+  }
+  if(m==3){
+    // Open ground: drifts of two colours, grit and the odd pebble.
+    float d=noise(s*0.055)*0.6+noise(s*0.16+9.0)*0.4+(g-0.5)*0.22; k=mix(A,B,steps(d,5.0));
+    if(g>0.985) k*=0.62; else if(g<0.02) k*=1.28;
+    if(!top){ k*=0.62+0.25*steps(noise(vec2(s.x*0.10,s.y*0.45)),3.0); if(p.y>P.y-3.0+2.0*hash(vec2(s.x,1.0))) k=mix(A,B,0.4); }
+  }
+  if(m==4){
+    // Rock in layers.
+    float wob=floor(noise(vec2(s.x*0.05,seed))*7.0), y=p.y+wob, band=floor(y/6.0);
+    float t=hash(vec2(band,seed+1.0))*0.55+noise(vec2(s.x*0.12,y*0.35))*0.45; k=mix(A,B,steps(t,5.0));
+    if(mod(y,6.0)<1.0) k*=0.70; if(noise(vec2(s.x*0.28,y*0.05)+40.0)>0.80) k*=0.72;
+    if(top) k=mix(A,B,steps(noise(s*0.12),4.0))*1.12;
+  }
+  float hot=0.0;
+  if(m==5){ k=A; hot=1.0; vec2 c=floor(P*0.5); if(p.x<1.0||p.y<1.0||p.x>P.x-2.0||p.y>P.y-2.0||p.x==c.x||p.y==c.y){ k=B; hot=0.0; } else k*=0.75+0.35*steps(noise(p*0.25+seed),3.0); }
+  if(m==6){ float r=floor(p.y/4.0); vec2 c=vec2(floor((p.x+mod(r,2.0)*3.0)/6.0),r); k=mix(A,B,steps(hash(c+seed),4.0)); if(mod(p.y,4.0)<1.0) k*=0.55; if(mod(p.x+mod(r,2.0)*3.0,6.0)<1.0) k*=0.72; }
+  if(m==7){
+    // The sky glows by itself, in broad dithered bands.
+    float y=q.y/full.y, t=pow(clamp(y,0.0,1.0),0.75); vec2 d=floor(q*5.0); t+=(hash(d)-0.5)*0.035; t=floor(t*26.0)/26.0;
+    k=mix(B,A,t); if(cb.a>0.5){ float st=hash(floor(q*4.0)); if(st>0.9965&&y>0.22) k+=vec3(1.5,1.6,1.9)*(0.5+0.5*sin(time*1.5+st*9000.0)); }
+    o=vec4(k,1.0); return;
+  }
+  if(m==8){ k=mix(A,B,steps(q.y/full.y*0.7+noise(s*0.2)*0.3,5.0)); vec2 e=min(p,P-1.0-p); if(min(e.x,e.y)<1.0) k*=1.35; if(mod(p.x,8.0)==3.0&&(e.y==2.0)) k*=0.45; }
+  if(m==9){ vec2 e=min(p,P-1.0-p); float d=min(e.x,e.y); k=d<1.0?A*0.55:(d<2.0?A*1.15:mix(A,B,0.5+0.3*steps(noise(s*0.4),3.0))); }
+  if(m==10){
+    // Snow lies on top and rock shows down the sides.
+    k = top ? A*(0.92+0.10*steps(noise(s*0.10),4.0)) : mix(B,B*0.7,steps(noise(vec2(s.x*0.12,s.y*0.4)),4.0));
+    if(!top&&p.y>P.y-5.0-4.0*noise(vec2(s.x*0.3,2.0))) k=A;
+    if(top&&g>0.992) k*=1.6;
+  }
+  vec2 e2=min(p,P-1.0-p); if(m!=3&&m!=10&&m!=7&&hot<0.5&&min(e2.x,e2.y)<1.0) k*=1.10;
+  float nl=max(dot(n,sun),0.0), sh=nl>0.0?shade(sp,nl):0.0;
+  vec3 c=k*(lamp*nl*sh+mix(earth,sky,0.5+0.5*n.y)+lamps(n,wp,0.15));
+  if(hot>0.5) c=k*2.6;
+  o=vec4(haze(c,wp),1.0);
+}
+"""
+
+const NOTHING_FS: str = """
+#version 330 core
+void main(){}
+"""
+
+/// Halos, sparks and shafts: added to whatever is behind them.
+const GLOW_FS: str = """
+#version 330 core
+in vec2 uv; flat in vec4 tint; flat in float hot; out vec4 o;
+void main(){
+  if(hot>1.5){ float x=1.0-abs(uv.x*2.0-1.0); o=vec4(tint.rgb*tint.a*x*x*uv.y*uv.y*(1.0-smoothstep(0.85,1.0,uv.y)),0.0); return; }
+  float d=length(uv*2.0-1.0), k=max(1.0-d,0.0); o=vec4(tint.rgb*tint.a*(k*k*0.75+k*k*k*k*k*1.2),0.0);
+}
+"""
+
+const SCREEN_VS: str = """
+#version 330 core
+out vec2 uv;
+void main(){ uv = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(uv*2.0-1.0,0.0,1.0); }
+"""
+
+/// What is bright enough to bleed, from the set and the well together.
+const BRIGHT_FS: str = """
+#version 330 core
+in vec2 uv; out vec4 o; uniform sampler2D src; uniform sampler2D over; uniform vec2 px;
+void main(){
+  vec3 c=vec3(0.0);
+  for(int i=0;i<4;i++){ vec2 u=uv+(vec2(float(i&1),float(i>>1))*2.0-1.0)*px; vec4 w=texture(over,u); vec3 k=min(texture(src,u).rgb*(1.0-w.a)+w.rgb,vec3(6.0)); float l=max(k.r,max(k.g,k.b)); c+=k*smoothstep(0.85,1.7,l); }
+  o=vec4(c*0.25,1.0);
+}
+"""
+
+const BLUR_FS: str = """
+#version 330 core
+in vec2 uv; out vec4 o; uniform sampler2D src; uniform vec2 px;
+void main(){
+  vec3 c=texture(src,uv).rgb*0.1964; float w[5]=float[](0.1747,0.1210,0.0655,0.0277,0.0091);
+  for(int i=0;i<5;i++){ vec2 d=px*(float(i)+1.0)*1.35; c+=(texture(src,uv+d).rgb+texture(src,uv-d).rgb)*w[i]; }
+  o=vec4(c,1.0);
+}
+"""
+
+/// Tilt-shift focus, bloom, and a filmic curve: the set should look small enough to pick up.
+const FINAL_FS: str = """
+#version 330 core
+in vec2 uv; out vec4 o;
+uniform sampler2D src; uniform sampler2D depth; uniform sampler2D over; uniform sampler2D bloom;
+uniform vec2 px; uniform float focus; uniform float blur; uniform float time; uniform vec4 wash; uniform float danger;
+float h(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
+float dist(vec2 u){ float z=texture(depth,u).r*2.0-1.0; return 2.0*140.0/(141.0-z*139.0); }
+float coc(vec2 u){ float d=dist(u)-focus; return clamp(d>0.0 ? (d-3.2)*0.085 : (-d-2.6)*0.20,0.0,1.0)*blur; }
+vec3 film(vec3 x){ return clamp((x*(2.35*x+0.06))/(x*(2.25*x+0.58)+0.14),0.0,1.0); }
+void main(){
+  float r=coc(uv), w=1.0; vec3 c=texture(src,uv).rgb; vec4 t=texture(over,uv);
+  if(blur>0.0&&t.a<0.99){
+    float a=h(gl_FragCoord.xy)*6.2832, R=dist(uv);
+    for(int i=0;i<30;i++){
+      float an=float(i)*2.39996+a, l=sqrt((float(i)+0.5)/30.0)*blur; vec2 u=uv+vec2(cos(an),sin(an))*l*px;
+      float cu=coc(u), k=smoothstep(l-1.2,l+0.6,dist(u)>R+0.8?min(cu,r):cu); vec3 s=min(texture(src,u).rgb,vec3(7.0));
+      c+=s*k; w+=k;
+    }
+    c/=w;
+  }
+  c=c*(1.0-t.a)+t.rgb;
+  c+=texture(bloom,uv).rgb*0.60;
+  vec2 d=uv-0.5; c*=1.0-dot(d,d)*0.55;
+  c+=vec3(0.75,0.07,0.02)*danger*pow(max(1.0-uv.x*2.6,0.0),2.0);
+  c=film(c*0.92); c=mix(c,c*c*(3.0-2.0*c),0.22);
+  c=pow(c,vec3(1.0/2.2)); c=mix(c,wash.rgb,wash.a); c+=(h(uv*917.0+fract(time))-0.5)*0.014;
+  o=vec4(c,1.0);
+}
+"""
+
+const UI_VS: str = """
+#version 330 core
+layout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in vec4 c;
+uniform vec2 size; out vec2 uv; out vec4 col;
+void main(){ uv=t; col=c; gl_Position=vec4(p.x/size.x*2.0-1.0,1.0-p.y/size.y*2.0,0.0,1.0); }
+"""
+
+const UI_FS: str = """
+#version 330 core
+in vec2 uv; in vec4 col; out vec4 o; uniform sampler2D sheet;
+void main(){ vec4 t=texture(sheet,uv); if(t.a<0.25) discard; o=vec4(t.rgb*col.rgb,col.a); }
+"""

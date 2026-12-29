@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cubedrop</title>
+<meta name="description" content="An explosive falling-block roguelike in a pixel-art western diorama.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><path fill='%233a1c14' d='M0 0h8v8H0z'/><path fill='%23d98e3a' d='M1 1h6v6H1z'/><path fill='%237a3f1c' d='M1 3h6v1H1zM1 5h6v1H1z'/></svg>">
+<style>
+html, body { margin: 0; height: 100%; background: #1a0f12; overflow: hidden; }
+canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+#note { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 2rem; color: #f0d0a0; font: 1.1rem/1.5 ui-monospace, monospace; pointer-events: none; }
+#note[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="screen" tabindex="0" aria-label="Cubedrop, a game played with the keyboard or a gamepad"></canvas>
+<div id="note" role="status">Saddling up…</div>
+<script type="module" src="cubedrop.js"></script>
+</body>
+</html>

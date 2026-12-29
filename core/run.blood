@@ -1,0 +1,1329 @@
+/// One ride, as plain data and rules: no window, no clock, no sound.
+/// The shell feeds it time and keys, and drains `events` to make noise and smoke.
+namespace core
+
+pub const W: i32 = 10
+pub const H: i32 = 24
+pub const VISIBLE: i32 = 20
+
+/// This many alike, touching, blow up.
+pub const MATCH: u64 = 4
+/// A group this big leaves a keg behind, and one this big a rocket.
+const KEG_FROM: u64 = 7
+const ROCKET_FROM: u64 = 10
+/// How many pieces in a hundred carry two cargos.
+const TWO_TONE: u64 = 100
+/// The well is topped up to this many crates after every blast.
+const PILE: i32 = 56
+/// The chance in a hundred that what falls in sets off another link.
+const LUCK: i32 = 35
+/// What a crate is worth, as a percentage.
+const YIELD: i32 = 60
+/// The chance in a hundred that a delivered crate matches a neighbour.
+const PRIMED: u64 = 68
+/// Crates in one blast that make it a big one.
+pub const BIG: i32 = 18
+pub const CLEAR_TIME: f32 = 0.28
+/// How long High Noon lasts.
+pub const NOON: f32 = 9.0
+/// A choice ignores confirmation this long, so a late hard drop cannot make it for you.
+const CHOICE_DELAY: f32 = 0.5
+const LOCK_DELAY: f32 = 0.5
+const MAX_RESETS: u32 = 15
+const DAS: f32 = 0.15
+const ARR: f32 = 0.032
+
+/// Yards a second, on open ground.
+pub const PACE: f32 = 3.2
+/// Guns carry this far.
+pub const RANGE: f32 = 4.0
+/// Where a ride starts and the best that walking alone can do, out of 100.
+const START_LEAD: f32 = 62.0
+const WALK_LEAD: f32 = 74.0
+const TOP_LEAD: f32 = 92.0
+/// What standing still costs each second, and how that grows with every meeting.
+pub const SLIP: f32 = 0.8
+pub const SLIP_GROWS: f32 = 0.05
+/// Seconds with one foe before slipping doubles.
+const PATIENCE: f32 = 17.0
+/// Each meeting is this many times as tough as the one before, and strikes this much harder.
+pub const TOUGH: f32 = 1.16
+pub const ROUGH: f32 = 0.06
+/// Ground won by a crate of grit.
+const GRIT_YARDS: f32 = 1.0
+const CAVE_IN: f32 = 14.0
+/// Crates blown up for each supply crate; the first comes sooner.
+const MAIL: i32 = 170
+const FIRST_MAIL: i32 = 30
+/// How long a lasso holds.
+const TIED: f32 = 12.0
+
+// ---------------------------------------------------------------- randomness
+
+/// SplitMix64: a ride is fully decided by its seed and your hands.
+@derive(Copy)
+pub struct Rng { state: u64 }
+
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.state = r.state.wrapping_add(0x9E3779B97F4A7C15)
+    let a = (r.state ^ (r.state >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    let b = (a ^ (a >> 27)).wrapping_mul(0x94D049BB133111EB)
+    b ^ (b >> 31)
+}
+
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 { if n == 0 { 0 } else { r.next() % n } }
+
+// ---------------------------------------------------------------- pieces
+
+@derive(Copy)
+pub struct Cell { x: i32, y: i32 }
+
+/// A piece before it falls: a shape and what it carries.
+/// Half of it may carry something else: `other`, or 0 when it is all one cargo.
+@derive(Copy)
+pub struct Load { shape: u8, cargo: u8, gilt: bool = false, charm: u8 = 0, other: u8 = 0 }
+
+/// What the piece's crate number `i` looks like in the well.
+pub fn Load.crate(l: Load, i: u64) -> u8 { (if i >= 2 && l.other != 0 { l.other } else { l.cargo }) | (if l.gilt { GILT } else { 0 }) | (if i == 1 { l.charm } else { 0 }) }
+
+@derive(Copy)
+pub struct Piece { load: Load, rot: u8, x: i32, y: i32 }
+
+/// Four x,y pairs per shape (I O T S Z J L), y up, inside an n by n box.
+const SHAPES: [i32; 56] = [
+    0, 2, 1, 2, 2, 2, 3, 2,
+    0, 0, 1, 0, 0, 1, 1, 1,
+    1, 2, 1, 1, 0, 1, 2, 1,
+    0, 1, 1, 1, 1, 2, 2, 2,
+    0, 2, 1, 2, 1, 1, 2, 1,
+    0, 2, 0, 1, 1, 1, 2, 1,
+    2, 2, 2, 1, 1, 1, 0, 1,
+]
+
+/// SRS offsets for the 3-wide shapes, per rotation state. A kick is from minus to.
+const OFFSETS: [i32; 40] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 1, -1, 0, 2, 1, 2,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, -1, 0, -1, -1, 0, 2, -1, 2,
+]
+
+/// SRS kicks for I turning clockwise out of each state; the reverse turn negates them.
+const I_KICKS: [i32; 40] = [
+    0, 0, -2, 0, 1, 0, -2, -1, 1, 2,
+    0, 0, -1, 0, 2, 0, -1, 2, 2, -1,
+    0, 0, 2, 0, -1, 0, 2, 1, -1, -2,
+    0, 0, 1, 0, -2, 0, 1, -2, -2, 1,
+]
+
+pub fn box_size(shape: u8) -> i32 { match shape { 0 => 4, 1 => 2, _ => 3 } }
+
+pub fn Piece.cell(p: Piece, i: u64) -> Cell {
+    let at = p.load.shape.to_u64() * 8 + i * 2
+    let x = SHAPES[at]
+    let y = SHAPES[at + 1]
+    let top = box_size(p.load.shape) - 1
+    for _ in 0..p.rot.to_u64() {
+        let turned = top - x
+        x = y
+        y = turned
+    }
+    Cell { x: p.x + x, y: p.y + y }
+}
+
+fn spawn(load: Load) -> Piece {
+    Piece { load, rot: 0, x: if load.shape == 1 { 4 } else { 3 }, y: if load.shape == 1 { 19 } else { 18 } }
+}
+
+fn kick(shape: u8, from: u8, to: u8, clockwise: bool, i: u64) -> Cell {
+    if shape == 1 { return Cell { x: 0, y: 0 } }
+    if shape == 0 {
+        let row = if clockwise { from.to_u64() } else { to.to_u64() }
+        let sign: i32 = if clockwise { 1 } else { -1 }
+        return Cell { x: I_KICKS[row * 10 + i * 2] * sign, y: I_KICKS[row * 10 + i * 2 + 1] * sign }
+    }
+    let a = from.to_u64() * 10 + i * 2
+    let b = to.to_u64() * 10 + i * 2
+    Cell { x: OFFSETS[a] - OFFSETS[b], y: OFFSETS[a + 1] - OFFSETS[b + 1] }
+}
+
+// ---------------------------------------------------------------- the ride
+
+@derive(Copy, Eq)
+pub enum Stage {
+    Fall
+    /// Doomed crates are going up.
+    Clear
+    /// Loose crates are on their way down.
+    Tumble
+    Over
+}
+
+@derive(Copy)
+pub struct Foe {
+    /// Seconds it has been in the way. The storm behind gains all the while.
+    stood: f32 = 0.0
+    id: u8
+    hp: i32
+    max: i32
+    /// Yards ahead; at 0 it is in the way.
+    away: f32
+    /// Seconds to its next blow, or until a strongbox is left behind.
+    fuse: f32
+    every: f32
+    shove: f32
+    turn: i32 = 0
+    fresh: bool = true
+}
+
+/// What just happened, for sound, sparks and shaking.
+@derive(Copy)
+pub enum Event {
+    Move
+    Turn
+    /// An item went into the bag, came out of it, or could not be used now.
+    Packed { id: u8 }
+    Used { id: u8 }
+    Refused { id: u8 }
+    /// A supply crate with no room for what was in it.
+    Full
+    Drop { x: i32, y: i32, rows: i32 }
+    Lock { cargo: u8 }
+    Burst { x: i32, y: i32, cell: u8 }
+    Clear { n: i32, chain: i32, x: i32, y: i32 }
+    Vein { cargo: u8, n: i32, x: i32, y: i32 }
+    /// Cargo spent: how much it came to.
+    Spend { cargo: u8, n: i32 }
+    Hit { n: i32, cargo: u8, weak: bool }
+    Meet { id: u8 }
+    Warn
+    Strike { trick: Trick, blocked: bool }
+    Keg { x: i32, y: i32 }
+    Rocket { x: i32, y: i32 }
+    /// Loot falls into the well.
+    Rain { n: i32 }
+    /// Loose crates have landed.
+    Thump { far: f32 }
+    Noon
+    CaveIn
+    Beat { id: u8, pay: i32 }
+    Opened
+    Missed
+    Zone { zone: i32 }
+    Offer
+    Nudge
+    Picked { id: u8 }
+    Lost
+}
+
+/// Held and just-pressed keys for one tick.
+@derive(Copy)
+pub struct Keys {
+    left: bool = false
+    right: bool = false
+    down: bool = false
+    left_hit: bool = false
+    right_hit: bool = false
+    cw: bool = false
+    ccw: bool = false
+    drop: bool = false
+    /// 1 to 3 for a slot of the saddlebag, 4 for whatever comes first.
+    item: u64 = 0
+    confirm: bool = false
+}
+
+/// The presses in one tick's keys.
+pub fn Keys.acts(k: Keys) -> Vec<Act> {
+    let out: Vec<Act> = []
+    if k.item > 0 { out.push(.Item { slot: k.item - 1 }) }
+    if k.cw { out.push(.Turn) }
+    if k.ccw { out.push(.Back) }
+    if k.left_hit { out.push(.Left) }
+    if k.right_hit { out.push(.Right) }
+    if k.drop { out.push(.Drop) }
+    if k.confirm { out.push(.Confirm) }
+    out
+}
+
+/// One press of a key.
+@derive(Copy, Eq)
+pub enum Act { Left, Right, Turn, Back, Drop, Item { slot: u64 }, Confirm }
+
+/// Presses waiting out a clear. More than this is mashing.
+const WAITING: u64 = 8
+
+@derive(Copy)
+pub struct Birth { at: u64, crate: u8 }
+
+pub struct Run {
+    /// Presses not yet acted on, oldest first.
+    acts: Vec<Act> = []
+    /// The newer of two held directions wins: -1 or 1.
+    way: i32 = 0
+    /// Which way holding a key last carried the piece.
+    going: i32 = 0
+    stage: Stage = .Fall
+    cells: Vec<u8>
+    piece: Piece
+    /// The falling piece, put by while an item blows things up.
+    aside: Option<Load> = .None
+    /// The saddlebag. Slots keep their places, so a key always means the same slot.
+    bag: [u8; 3] = [NO_ITEM; 3]
+    /// How many kinds of item turn up.
+    stock: u64 = FIRST_ITEMS
+    /// Crates to blow up before the next supply crate, and supply crates waiting to drop in.
+    mail: i32 = FIRST_MAIL
+    parcels: i32 = 0
+    /// Seconds the foe stays roped.
+    tied: f32 = 0.0
+    queue: Vec<Load>
+    shapes: Vec<u8>
+    goods: Vec<u8>
+    rng: Rng
+    events: Vec<Event>
+    time: f32 = 0.0
+    timer: f32 = 0.0
+    /// Crates blowing up right now, and what big groups leave behind.
+    doomed: Vec<bool> = []
+    births: Vec<Birth> = []
+    /// How far each crate still has to fall when a tumble starts, and how long it takes.
+    fell: Vec<f32> = []
+    span: f32 = 1.0
+    /// The well is topped up to this many crates after every blast.
+    pile: i32 = PILE
+    /// Links in the chain so far.
+    chain: i32 = 0
+    /// Crates owed by beaten foes.
+    loot: i32 = 0
+    /// Builds to 100, then High Noon: seconds of it left.
+    heat: f32 = 0.0
+    noon: f32 = 0.0
+    fall: f32 = 0.0
+    lock: f32 = 0.0
+    resets: u32 = 0
+    das: f32 = 0.0
+    pieces: i32 = 0
+    dealt: i32 = 0
+    combo: i32 = 0
+    pending: i32 = 0
+    dust: f32 = 0.0
+    spook: f32 = 0.0
+
+    trail: u8 = 0
+    levels: Vec<u8>
+    /// Railways already built; each makes the next frontier wilder.
+    frontier: i32 = 0
+    /// How much kinder the trail is after a string of poor rides, as a percentage.
+    mercy: i32 = 0
+    dist: f32 = 0.0
+    lead: f32 = START_LEAD
+    foe: Foe
+    met: i32 = 0
+    zone: i32 = 0
+    warned: bool = false
+    /// Cargo saved up while nothing is in range.
+    ammo: i32 = 0
+    charges: i32 = 0
+    keys: i32 = 0
+    shield: i32 = 0
+    gold: i32 = 0
+
+    perks: Vec<i32>
+    offers: Vec<u8>
+    /// Offers waiting for a chain to finish.
+    treats: i32 = 0
+    cursor: u64 = 0
+    /// How long a choice has been on the table.
+    settled: f32 = 0.0
+
+    beaten: i32 = 0
+    opened: i32 = 0
+    /// Crates blown up, and blasts of BIG or more.
+    popped: i32 = 0
+    blasts: i32 = 0
+    best_chain: i32 = 0
+    veins: i32 = 0
+    bosses: Vec<u8>
+}
+
+pub fn Run.start(seed: u64, levels: Vec<u8>, trail: u8, frontier: i32) -> Run {
+    let r = Run {
+        cells: Vec.filled((W * H).to_u64(), 0)
+        piece: spawn(Load { shape: 2, cargo: LEAD })
+        queue: [], shapes: [], goods: [], rng: Rng { state: seed }, events: []
+        fell: Vec.filled((W * H).to_u64(), 0.0), doomed: Vec.filled((W * H).to_u64(), false)
+        levels: levels.clone(), trail, frontier
+        foe: Foe { id: 0, hp: 1, max: 1, away: 1.0, fuse: 1.0, every: 1.0, shove: 1.0 }
+        perks: Vec.filled(PERKS.to_u64(), 0), offers: [], bosses: []
+    }
+    r.shield = 5 * levels[GRACE].to_i32()
+    if trail == 5 {
+        r.raise(4)
+        r.perks[r.rng.below(PERKS.to_u64())] += 1
+    }
+    r.approach()
+    r.refill()
+    r.rain(PILE, false)
+    r
+}
+
+pub fn Run.has(r: Run, id: u8) -> i32 { r.perks[id.to_u64()] }
+
+pub fn Run.at(r: Run, x: i32, y: i32) -> u8 {
+    if x < 0 || x >= W || y < 0 || y >= H { ROCK } else { r.cells[(y * W + x).to_u64()] }
+}
+
+pub fn Run.set(mut r: Run, x: i32, y: i32, c: u8) {
+    if x >= 0 && x < W && y >= 0 && y < H { r.cells[(y * W + x).to_u64()] = c }
+}
+
+pub fn Run.fits(r: Run, p: Piece) -> bool {
+    for i in 0..4u64 {
+        let c = p.cell(i)
+        if r.at(c.x, c.y) != 0 { return false }
+    }
+    true
+}
+
+/// Where the piece would land.
+pub fn Run.ghost(r: Run) -> Piece {
+    let p = r.piece
+    while r.fits(Piece { y: p.y - 1, ..p }) { p.y -= 1 }
+    p
+}
+
+/// Where each crate of the piece ends up once it has broken over whatever is below.
+pub fn Run.landing(r: Run) -> [Cell; 4] {
+    let out: [Cell; 4] = [Cell { x: 0, y: 0 }; 4]
+    let tops: [i32; 10] = [0; 10]
+    for x in 0..W { tops[x.to_u64()] = r.top(x) }
+    for y in 0..4i32 {
+        for i in 0..4u64 {
+            let c = r.piece.cell(i)
+            if c.y != r.piece.y + y { continue }
+            out[i] = Cell { x: c.x, y: tops[c.x.to_u64()] }
+            tops[c.x.to_u64()] += 1
+        }
+    }
+    out
+}
+
+/// The crates that would go up if the piece landed now.
+pub fn Run.promise(r: Run) -> Vec<bool> {
+    let cells = r.cells.clone()
+    let out: Vec<bool> = Vec.filled(cells.len(), false)
+    let put: Vec<u64> = []
+    let four = r.landing()
+    for i in 0..4u64 {
+        let at = (four[i].y * W + four[i].x).to_u64()
+        if at < cells.len() { cells[at] = r.piece.load.crate(i); put.push(at) }
+    }
+    let seen: Vec<bool> = Vec.filled(cells.len(), false)
+    for at in put {
+        if seen[at] { continue }
+        let g = group(cells, at, mut seen)
+        if g.len() < MATCH { continue }
+        for j in g {
+            out[j] = true
+            for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+                let u = j.to_i32() % W + d.0
+                let v = j.to_i32() / W + d.1
+                if u >= 0 && u < W && v >= 0 && v < H && cells[(v * W + u).to_u64()] & 15 >= ROCK { out[(v * W + u).to_u64()] = true }
+            }
+        }
+    }
+    out
+}
+
+/// How far above its resting place a falling crate is right now.
+pub fn Run.aloft(r: Run, x: i32, y: i32) -> f32 {
+    if r.stage != .Tumble { return 0.0 }
+    let far = (r.span - 0.05) / 0.07
+    let t = 1.0 - r.timer / r.span
+    std.f32.max(r.fell[(y * W + x).to_u64()] - far * far * t * t, 0.0)
+}
+
+pub fn Run.height(r: Run) -> i32 {
+    loop (y: i32 = H - 1) {
+        if y < 0 { break 0 }
+        for x in 0..W { if r.at(x, y) != 0 { return y + 1 } }
+        continue(y - 1)
+    }
+}
+
+pub fn Run.near(r: Run) -> bool { r.foe.away <= RANGE }
+pub fn Run.facing(r: Run) -> bool { r.foe.away <= 0.0 }
+
+fn draw(mut bag: Vec<u8>, mut rng: Rng) -> u8 {
+    let i = rng.below(bag.len())
+    let v = bag[i]
+    let last = bag.len() - 1
+    bag[i] = bag[last]
+    bag.truncate(last)
+    v
+}
+
+/// The mix of cargo in each bag: a trail can change it.
+fn goods_for(trail: u8) -> Vec<u8> {
+    match trail {
+        2 => [1, 1, 1, 2, 2, 2, 3, 3, 5, 5, 5, 5, 6, 6]
+        4 => [1, 1, 2, 2, 2, 2, 2, 2, 3, 4, 4, 5, 6, 6]
+        _ => [1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+    }
+}
+
+fn Run.refill(mut r: Run) {
+    while r.queue.len() < 6 {
+        if r.shapes.len() == 0 { r.shapes = [0, 1, 2, 3, 4, 5, 6] }
+        if r.goods.len() < 2 { r.goods = goods_for(r.trail) }
+        let shape = draw(mut r.shapes, mut r.rng)
+        let cargo = draw(mut r.goods, mut r.rng)
+        r.dealt += 1
+        let gilt = r.has(MIDAS) > 0 && r.dealt % (7 - r.has(MIDAS)) == 0
+        let often = 8 - 3 * r.has(POWDER_KEG)
+        let charm: u8 = if r.dealt % often == often - 1 { KEG } else { if r.dealt % 21 == 9 { ROCKET } else { 0 } }
+        r.queue.push(Load { shape, cargo, gilt, charm, other: if r.rng.below(100) < TWO_TONE { draw(mut r.goods, mut r.rng) } else { 0 } })
+    }
+}
+
+fn Run.take(mut r: Run) -> Load {
+    let load = r.queue[0]
+    for i in 1..r.queue.len() { r.queue[i - 1] = r.queue[i] }
+    let last = r.queue.len() - 1
+    r.queue.truncate(last)
+    r.refill()
+    load
+}
+
+fn Run.enter(mut r: Run, load: Load) {
+    r.piece = spawn(load)
+    r.fall = 0.0
+    r.lock = 0.0
+    r.resets = 0
+    if !r.fits(r.piece) { r.cave_in() }
+}
+
+fn Run.next_piece(mut r: Run) {
+    r.stage = .Fall
+    r.pieces += 1
+    let load = if r.aside is .Some(l) { l } else { r.take() }
+    r.aside = .None
+    r.enter(load)
+    if r.treats > 0 {
+        r.treats -= 1
+        r.offer()
+    }
+}
+
+/// Topping out buries the well and costs a lot of ground, but it is not the end by itself.
+fn Run.cave_in(mut r: Run) {
+    for y in 0..H {
+        for x in 0..W {
+            let c = r.at(x, y)
+            if c != 0 { r.events.push(.Burst { x, y, cell: c }) }
+            r.set(x, y, 0)
+        }
+    }
+    r.combo = 0
+    r.pending = 0
+    r.lead -= CAVE_IN
+    r.events.push(.CaveIn)
+}
+
+/// Rows of rock rise from below, all with the same gap.
+pub fn Run.raise(mut r: Run, n: i32) {
+    if n <= 0 { return }
+    let gap = r.rng.below(W.to_u64()).to_i32()
+    loop (y: i32 = H - 1) {
+        if y < 0 { break }
+        for x in 0..W {
+            let c: u8 = if y >= n { r.at(x, y - n) } else { if x == gap { 0 } else { ROCK } }
+            r.set(x, y, c)
+        }
+        continue(y - 1)
+    }
+}
+
+// ---------------------------------------------------------------- the trail
+
+/// Puts the next meeting on the road.
+fn Run.approach(mut r: Run) {
+    let n = r.met
+    r.met += 1
+    let step = n % LEG
+    let zone = n / LEG
+    let id: u8 = 0
+    if step == LEG - 1 { id = FIRST_BOSS + (zone % ZONES).to_u8() } else {
+        if step == 2 || step == 5 { id = STRONGBOX } else {
+            if n > 3 && r.rng.below(6) == 0 { id = BOULDER } else { id = locals(zone)[r.rng.below(4)] }
+        }
+    }
+    let k = kind(id)
+    let tough = 1.0 * std.f32.pow(TOUGH, n.to_f32()) * (1.0 + 0.45 * r.frontier.to_f32())
+    if r.trail == 6 { tough *= 1.3 }
+    tough *= 1.0 - r.mercy.to_f32() / 200.0
+    let hp = (k.hp.to_f32() * (if id == STRONGBOX { 1.0 + (tough - 1.0) * 0.5 } else { tough })).to_i32()
+    let every = k.every * 1.45 * (if r.trail == 1 { 0.75 } else { 1.0 })
+    if id == STRONGBOX { every = 20.0 }
+    r.foe = Foe {
+        id, hp, max: hp, every, fuse: every
+        away: if step == 0 && n > 0 { 15.0 } else { 9.0 }
+        shove: k.shove * 0.8 * (1.0 + ROUGH * n.to_f32())
+    }
+    r.warned = false
+}
+
+pub fn Run.slip(r: Run) -> f32 {
+    if r.foe.id == STRONGBOX { return 0.5 }
+    (SLIP + SLIP_GROWS * r.met.to_f32()) * (1.0 + r.foe.stood / PATIENCE) * (1.0 - r.mercy.to_f32() / 100.0)
+}
+
+fn Run.travel(mut r: Run, dt: f32) {
+    r.dust = std.f32.max(r.dust - dt, 0.0)
+    r.spook = std.f32.max(r.spook - dt, 0.0)
+    if !r.facing() {
+        let was_near = r.near()
+        let go = PACE * dt
+        r.dist += go
+        r.foe.away = std.f32.max(r.foe.away - go, 0.0)
+        if r.lead < WALK_LEAD { r.lead = std.f32.min(r.lead + 4.0 * dt, WALK_LEAD) }
+        if r.zone != (r.met - 1) / LEG && r.foe.away < 10.0 {
+            r.zone = (r.met - 1) / LEG
+            r.events.push(.Zone { zone: r.zone })
+        }
+        if !was_near && r.near() {
+            r.events.push(.Meet { id: r.foe.id })
+            r.shield += 5 * r.has(TIN_STAR)
+            r.unload()
+        }
+    } else {
+        // Everyone stops to watch things blow up, and nobody draws at High Noon.
+        let calm = r.stage != .Fall || r.noon > 0.0 || r.tied > 0.0
+        if r.stage == .Fall { r.tied = std.f32.max(r.tied - dt, 0.0) }
+        if !calm {
+            r.foe.stood += dt
+            r.lead -= r.slip() * dt
+        }
+        if r.foe.every > 0.0 && !calm {
+            r.foe.fuse -= dt
+            if r.foe.fuse < 1.6 && !r.warned && r.foe.id != STRONGBOX {
+                r.warned = true
+                r.events.push(.Warn)
+            }
+            if r.foe.fuse <= 0.0 {
+                if r.foe.id == STRONGBOX {
+                    r.events.push(.Missed)
+                    r.approach()
+                } else {
+                    r.strike()
+                }
+            }
+        }
+    }
+    if r.lead <= 0.0 && r.stage != .Over {
+        r.lead = 0.0
+        r.stage = .Over
+        r.timer = 1.4
+        r.events.push(.Lost)
+    }
+}
+
+/// Spends what was saved up on whatever has come into range.
+fn Run.unload(mut r: Run) {
+    if r.foe.id == STRONGBOX {
+        let n = r.keys
+        r.keys = 0
+        r.hurt(n, KEY)
+        return
+    }
+    let a = r.ammo
+    let c = r.charges
+    r.ammo = 0
+    r.charges = 0
+    r.hurt(a, LEAD)
+    if r.near() && r.foe.id != STRONGBOX { r.hurt(c, DYNAMITE) } else { r.charges = c }
+}
+
+pub fn Run.hurt(mut r: Run, amount: i32, with: u8) {
+    if amount <= 0 { return }
+    let box = r.foe.id == STRONGBOX
+    if box != (with == KEY) { return }
+    let n = amount
+    let weak = !box && kind(r.foe.id).weak == with
+    if weak { n *= 2 }
+    if r.foe.id == BOULDER && with == LEAD { n = (n + 1) / 2 }
+    if !box && r.foe.fresh && r.has(DEAD_EYE) > 0 { n *= 3 }
+    r.foe.fresh = false
+    r.foe.hp -= n
+    r.events.push(.Hit { n, cargo: with, weak })
+    if r.foe.hp > 0 { return }
+    let id = r.foe.id
+    if box {
+        r.opened += 1
+        r.parcels += 1
+        r.loot += 4
+        r.gold += 3
+        r.events.push(.Opened)
+        r.approach()
+        r.treat()
+        return
+    }
+    let pay = kind(id).pay * (if r.trail == 6 || r.trail == 1 { 2 } else { 1 })
+    pay = pay * (100 + 20 * r.levels[4].to_i32()) / 100
+    r.gold += pay
+    if id != BOULDER { r.beaten += 1 }
+    r.loot += (4 + (if id >= FIRST_BOSS && id < BOULDER { 8 } else { 0 })) * (1 + r.has(WINDFALL))
+    r.events.push(.Beat { id, pay })
+    let boss = id >= FIRST_BOSS && id < BOULDER
+    if boss && !r.bosses.contains(id) { r.bosses.push(id) }
+    r.approach()
+    if boss {
+        r.lead = std.f32.min(r.lead + 15.0, TOP_LEAD)
+        r.treat()
+    }
+}
+
+fn Run.random_cell(mut r: Run) -> Option<Cell> {
+    let top = std.num.max(r.height(), 1).to_u64()
+    for _ in 0..60 {
+        let x = r.rng.below(W.to_u64()).to_i32()
+        let y = r.rng.below(top).to_i32()
+        let c = r.at(x, y)
+        if c != 0 && c & 15 < ROCK { return .Some(Cell { x, y }) }
+    }
+    .None
+}
+
+/// A foe's blow lands. Shield soaks up the shove; enough of it stops the trick too.
+pub fn Run.strike(mut r: Run) {
+    let trick = trick_of(r.foe.id, r.foe.turn)
+    r.foe.turn += 1
+    r.foe.fuse = r.foe.every
+    r.warned = false
+    let shove = r.foe.shove * (1.0 - 0.25 * r.has(LONG_COAT).to_f32()) * (1.0 - r.mercy.to_f32() / 100.0)
+    let soak = std.f32.min(r.shield.to_f32(), std.f32.ceil(shove))
+    r.shield -= soak.to_i32()
+    let left = std.f32.max(shove - soak, 0.0)
+    r.lead -= left
+    let blocked = left <= 0.0
+    r.events.push(.Strike { trick, blocked })
+    if blocked { return }
+    let z = std.num.min(r.met / LEG, 4)
+    match trick {
+        .Nothing => {}
+        .Rocks => r.pending += 1 + (z + 1) / 2
+        .Rob => r.gold -= std.num.min(r.gold, 3 + 2 * z)
+        .Dust => r.dust = 5.0
+        .Spook => r.spook = 4.0
+        .Venom => for _ in 0..(3 + z) {
+            if r.random_cell() is .Some(c) { r.set(c.x, c.y, ROCK) }
+        }
+        .Buck => for y in 0..r.height() {
+            if r.rng.below(3) == 0 {
+                let wrapped = r.at(W - 1, y)
+                loop (x: i32 = W - 1) {
+                    if x <= 0 { break }
+                    r.set(x, y, r.at(x - 1, y))
+                    continue(x - 1)
+                }
+                r.set(0, y, wrapped)
+            }
+        }
+    }
+    // A slid row may have run into the falling piece.
+    if r.stage == .Fall {
+        while !r.fits(r.piece) && r.piece.y < H { r.piece.y += 1 }
+        if !r.fits(r.piece) { let load = r.piece.load; r.enter(load) }
+    }
+}
+
+// ---------------------------------------------------------------- spending cargo
+
+/// What a cargo's upgrades and perks add, as a percentage.
+pub fn Run.bonus(r: Run, cargo: u8) -> i32 {
+    let extra = match cargo {
+        1 => 40 * r.has(SILVER)
+        2 => 40 * r.has(SHORT_FUSE)
+        3 => 100 * r.has(SKELETON_KEY)
+        5 => 50 * r.has(PROSPECTOR) + (if r.trail == 1 { 100 } else { 0 })
+        6 => 50 * r.has(SNAKE_OIL) + (if r.trail == 3 { 60 } else { 0 })
+        _ => 0
+    }
+    100 + 20 * r.levels[cargo.to_u64() - 1].to_i32() + extra
+}
+
+/// Puts tallied cargo to use. `tally` is in half crates, `percent` covers rows, combo and spins.
+fn Run.spend(mut r: Run, tally: [i32; 8], percent: i32) {
+    let order: [u8; 6] = [6, 4, 5, 3, 1, 2]
+    // Whatever is in range now is what gets shot, even if it falls partway.
+    let met = r.met
+    for c in order {
+        let t = tally[c.to_u64()]
+        if t > 0 {
+            let n = std.num.max((t * percent * r.bonus(c) / 100 * YIELD / 100 + 100) / 200, 1)
+            r.events.push(.Spend { cargo: c, n })
+            let there = r.near() && met == r.met
+            match c {
+                1 => if there && r.foe.id != STRONGBOX { r.hurt(n, LEAD) } else { r.ammo = std.num.min(r.ammo + n, 20) }
+                2 => if there && r.foe.id != STRONGBOX { r.hurt(n, DYNAMITE) } else { r.charges = std.num.min(r.charges + n, 20) }
+                3 => if there && r.foe.id == STRONGBOX { r.hurt(n, KEY) } else { r.keys = std.num.min(r.keys + n, 20) }
+                4 => r.shield = std.num.min(r.shield + n, 40)
+                5 => r.gold += (n + 2) / 3
+                _ => r.lead = std.f32.min(r.lead + n.to_f32() * GRIT_YARDS, TOP_LEAD)
+            }
+        }
+    }
+}
+
+/// Everything touching `from` that carries the same cargo.
+pub fn group(cells: Vec<u8>, from: u64, mut seen: Vec<bool>) -> Vec<u64> {
+    let c = cells[from] & 15
+    let out: Vec<u64> = [from]
+    seen[from] = true
+    let i: u64 = 0
+    while i < out.len() {
+        let x = out[i].to_i32() % W
+        let y = out[i].to_i32() / W
+        i += 1
+        for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+            let u = x + d.0
+            let v = y + d.1
+            if u < 0 || u >= W || v < 0 || v >= H { continue }
+            let j = (v * W + u).to_u64()
+            if !seen[j] && cells[j] & 15 == c { seen[j] = true; out.push(j) }
+        }
+    }
+    out
+}
+
+fn Run.doom(mut r: Run, x: i32, y: i32) { if x >= 0 && x < W && y >= 0 && y < H && r.at(x, y) != 0 { r.doomed[(y * W + x).to_u64()] = true } }
+
+/// Lights every group, and whatever kegs and rockets they set off. False when nothing goes.
+fn Run.ignite(mut r: Run) -> bool {
+    let size = (W * H).to_u64()
+    r.doomed = Vec.filled(size, false)
+    r.births.clear()
+    let seen: Vec<bool> = Vec.filled(size, false)
+    let any = false
+    for i in 0..size {
+        let c = r.cells[i] & 15
+        if c == 0 || c >= ROCK || seen[i] { continue }
+        let g = group(r.cells, i, mut seen)
+        if g.len() < MATCH { continue }
+        any = true
+        r.veins += 1
+        let mid = g[g.len() / 2]
+        r.events.push(.Vein { cargo: c, n: g.len().to_i32(), x: mid.to_i32() % W, y: mid.to_i32() / W })
+        if g.len() >= KEG_FROM { r.births.push(Birth { at: mid, crate: c | (if g.len() >= ROCKET_FROM { ROCKET } else { KEG }) }) }
+        for j in g {
+            r.doomed[j] = true
+            // Rock next to a blast cracks, and a supply crate opens.
+            let x = j.to_i32() % W
+            let y = j.to_i32() / W
+            for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] { if r.at(x + d.0, y + d.1) & 15 >= ROCK { r.doom(x + d.0, y + d.1) } }
+        }
+    }
+    if any { r.blow() }
+    any
+}
+
+/// Blows up everything doomed, along with whatever that sets off.
+fn Run.blow(mut r: Run) {
+    let size = (W * H).to_u64()
+    // Kegs and rockets set each other off until there are none left to light.
+    let spent: Vec<bool> = Vec.filled(size, false)
+    loop (more: bool = true) {
+        if !more { break }
+        let lit = false
+        for i in 0..size {
+            let c = r.cells[i]
+            if !r.doomed[i] || spent[i] || c & (KEG | ROCKET) == 0 { continue }
+            spent[i] = true
+            lit = true
+            let x = i.to_i32() % W
+            let y = i.to_i32() / W
+            if c & KEG != 0 {
+                r.events.push(.Keg { x, y })
+                for dy in -2i32..3i32 { for dx in -2i32..3i32 { if dx * dx + dy * dy <= 5 { r.doom(x + dx, y + dy) } } }
+            } else {
+                r.events.push(.Rocket { x, y })
+                for u in 0..W { r.doom(u, y) }
+                for v in 0..H { r.doom(x, v) }
+            }
+        }
+        continue(lit)
+    }
+    let tally: [i32; 8] = [0; 8]
+    let n: i32 = 0
+    let sx: i32 = 0
+    let sy: i32 = 0
+    for i in 0..size {
+        if !r.doomed[i] { continue }
+        let c = r.cells[i]
+        let x = i.to_i32() % W
+        let y = i.to_i32() / W
+        n += 1
+        sx += x
+        sy += y
+        if c & 15 == SUPPLY { r.unpack() } else { tally[(c & 15).to_u64()] += if c & GILT != 0 { 4 } else { 2 } }
+        r.events.push(.Burst { x, y, cell: c })
+    }
+    r.chain += 1
+    if r.chain == 1 { r.combo += 1 }
+    r.best_chain = std.num.max(r.best_chain, r.chain)
+    r.popped += n
+    r.mail -= n * (1 + r.has(PONY))
+    if r.mail <= 0 {
+        r.mail = std.num.max(r.mail + MAIL, MAIL / 2)
+        r.parcels += 1
+    }
+    if n >= BIG { r.blasts += 1 }
+    let percent = 100 + (r.chain - 1) * (50 + 30 * r.has(FAN_HAMMER)) + (r.combo - 1) * 10 + std.num.clamp((n - 8) * 5, 0, 150)
+    if r.noon > 0.0 { percent *= 2 } else {
+        r.heat += n.to_f32() * 0.9 + r.chain.to_f32() * 5.0
+        if r.heat >= 100.0 {
+            r.heat = 0.0
+            r.noon = NOON + 4.0 * r.has(LONG_NOON).to_f32()
+            r.events.push(.Noon)
+        }
+    }
+    r.events.push(.Clear { n, chain: r.chain, x: sx / n, y: sy / n })
+    r.pending = std.num.max(r.pending - 1, 0)
+    r.stage = .Clear
+    r.timer = std.f32.max(CLEAR_TIME - 0.02 * r.chain.to_f32(), 0.18)
+    r.spend(tally, percent)
+}
+
+fn Run.settle(mut r: Run) {
+    let p = r.piece
+    for i in 0..4u64 {
+        let c = p.cell(i)
+        r.set(c.x, c.y, p.load.crate(i))
+    }
+    r.events.push(.Lock { cargo: p.load.cargo })
+    r.chain = 0
+    if !r.tumble() { r.resolve() }
+}
+
+/// Lets every loose crate drop. False when nothing had anywhere to go.
+pub fn Run.tumble(mut r: Run) -> bool {
+    let most: f32 = 0.0
+    r.fell = Vec.filled((W * H).to_u64(), 0.0)
+    for x in 0..W {
+        let to: i32 = 0
+        for y in 0..H {
+            let c = r.at(x, y)
+            if c == 0 { continue }
+            if y > to {
+                r.set(x, y, 0)
+                r.set(x, to, c)
+                r.fell[(to * W + x).to_u64()] = (y - to).to_f32()
+                most = std.f32.max(most, (y - to).to_f32())
+            }
+            to += 1
+        }
+    }
+    if most > 0.0 { r.fly(most) }
+    most > 0.0
+}
+
+fn Run.fly(mut r: Run, far: f32) {
+    r.stage = .Tumble
+    r.span = 0.05 + 0.07 * std.f32.sqrt(far)
+    r.timer = r.span
+}
+
+/// How big a group this cargo would make here.
+fn Run.would_join(r: Run, x: i32, y: i32, cargo: u8) -> u64 {
+    let cells = r.cells.clone()
+    let at = (y * W + x).to_u64()
+    cells[at] = cargo
+    let seen: Vec<bool> = Vec.filled(cells.len(), false)
+    group(cells, at, mut seen).len()
+}
+
+/// The first empty cell above everything in a column.
+fn Run.top(r: Run, x: i32) -> i32 {
+    let y = H
+    while y > 0 && r.at(x, y - 1) == 0 { y -= 1 }
+    y
+}
+
+/// Crates rain in on top. With luck the first of them lands where it finishes a group.
+fn Run.rain(mut r: Run, n: i32, lucky: bool) {
+    let far: f32 = 0.0
+    let landed: i32 = 0
+    for i in 0..n {
+        let x = r.rng.below(W.to_u64()).to_i32()
+        // Keep the pile level.
+        for _ in 0..2 {
+            let u = r.rng.below(W.to_u64()).to_i32()
+            if r.top(u) < r.top(x) { x = u }
+        }
+        let cargo = 1 + r.rng.below(6).to_u8()
+        let finish = false
+        if r.parcels > 0 && !(i == 0 && lucky) {
+            let y = r.top(x)
+            if y >= VISIBLE - 4 { continue }
+            r.parcels -= 1
+            r.set(x, y, SUPPLY)
+            let d = (VISIBLE + 1 - y).to_f32() + i.to_f32() * 0.4
+            r.fell[(y * W + x).to_u64()] = d
+            far = std.f32.max(far, d)
+            landed += 1
+            continue
+        }
+        if i == 0 && lucky {
+            let from = r.rng.below(W.to_u64()).to_i32()
+            for k in 0..W {
+                let u = (from + k) % W
+                let v = r.top(u)
+                if finish || v >= VISIBLE - 4 { continue }
+                for c in [r.at(u, v - 1) & 15, r.at(u - 1, v) & 15, r.at(u + 1, v) & 15] {
+                    if !finish && c != 0 && c < ROCK && r.would_join(u, v, c) >= MATCH { finish = true; x = u; cargo = c }
+                }
+            }
+        }
+        let y = r.top(x)
+        if y >= VISIBLE - 4 { continue }
+        if !finish {
+            // The rest leave groups one short, for you or the next blast to finish.
+            for _ in 0..6 {
+                let near = [r.at(x, y - 1), r.at(x - 1, y), r.at(x + 1, y)][r.rng.below(3)] & 15
+                cargo = if near != 0 && near < ROCK && r.rng.below(100) < PRIMED { near } else { 1 + r.rng.below(6).to_u8() }
+                if r.would_join(x, y, cargo) < MATCH { break }
+            }
+        }
+        let charm: u8 = match r.rng.below(30) { 0 => KEG, 1 => ROCKET, 2 => GILT, _ => 0 }
+        r.set(x, y, cargo | charm)
+        let d = (VISIBLE + 1 - y).to_f32() + i.to_f32() * 0.4
+        r.fell[(y * W + x).to_u64()] = d
+        far = std.f32.max(far, d)
+        landed += 1
+    }
+    if landed > 0 { r.events.push(.Rain { n: landed }); r.fly(far) }
+}
+
+/// The well has stopped moving. Something blows, something else drops in, or the next piece comes.
+fn Run.resolve(mut r: Run) {
+    r.stage = .Fall
+    if r.ignite() { return }
+    if r.chain == 0 { r.combo = 0 }
+    if r.pending > 0 {
+        let n = r.pending
+        r.pending = 0
+        r.raise(n)
+        if r.tumble() { return }
+    }
+    if r.height() > VISIBLE { r.cave_in() }
+    r.next_piece()
+}
+
+/// Sweeps away what blew up and lets the rest fall.
+fn Run.collapse(mut r: Run) {
+    for i in 0..r.cells.len() { if r.doomed[i] { r.cells[i] = 0; r.doomed[i] = false } }
+    for b in r.births { r.cells[b.at] = b.crate }
+    r.births.clear()
+    let _ = r.tumble()
+    // Fresh crates fall in after every blast, and loot with them.
+    let full: i32 = 0
+    for c in r.cells { if c != 0 { full += 1 } }
+    let more = std.num.max(std.num.clamp(r.pile - full, 0, 16) + r.loot, r.parcels)
+    let luck = if r.loot > 0 { 100 } else { std.num.max(LUCK - r.chain * 2, 0) }
+    r.loot = 0
+    r.rain(more, r.rng.below(100).to_i32() < luck)
+    if r.stage != .Tumble { r.resolve() }
+}
+
+// ---------------------------------------------------------------- choices
+
+/// Offers perks as soon as nothing is exploding.
+fn Run.treat(mut r: Run) { if r.stage == .Fall { r.offer() } else { r.treats += 1 } }
+
+/// Holds out three perks. The world waits.
+fn Run.offer(mut r: Run) {
+    if r.offers.len() > 0 { return }
+    for _ in 0..200 {
+        if r.offers.len() == 3 { break }
+        let id = r.rng.below(PERKS.to_u64()).to_u8()
+        if !r.offers.contains(id) && r.has(id) < perk(id).most { r.offers.push(id) }
+    }
+    r.cursor = 1
+    r.acts.clear()
+    r.events.push(.Offer)
+}
+
+pub fn Run.choosing(r: Run) -> bool { r.offers.len() > 0 && r.stage != .Over }
+
+pub fn Run.choose(mut r: Run) {
+    if !r.choosing() { return }
+    let id = r.offers[std.num.min(r.cursor, r.offers.len() - 1)]
+    r.perks[id.to_u64()] += 1
+    r.offers.clear()
+    r.settled = 0.0
+    r.events.push(.Picked { id })
+}
+
+// ---------------------------------------------------------------- hands
+
+fn Run.shift(mut r: Run, dx: i32) -> bool {
+    let p = Piece { x: r.piece.x + dx, ..r.piece }
+    if !r.fits(p) { return false }
+    r.piece = p
+    r.touch()
+    r.events.push(.Move)
+    true
+}
+
+/// Moving a piece on the ground buys it more time, up to a point.
+fn Run.touch(mut r: Run) {
+    if r.lock > 0.0 && r.resets < MAX_RESETS {
+        r.lock = 0.0
+        r.resets += 1
+    }
+}
+
+pub fn Run.rotate(mut r: Run, clockwise: bool) -> bool {
+    let from = r.piece.rot
+    let to: u8 = (from + (if clockwise { 1 } else { 3 })) % 4
+    for i in 0..5u64 {
+        let k = kick(r.piece.load.shape, from, to, clockwise, i)
+        let p = Piece { rot: to, x: r.piece.x + k.x, y: r.piece.y + k.y, ..r.piece }
+        if r.fits(p) {
+            r.piece = p
+            r.touch()
+            r.events.push(.Turn)
+            return true
+        }
+    }
+    false
+}
+
+pub fn Run.hard_drop(mut r: Run) {
+    let to = r.ghost()
+    let fell = r.piece.y - to.y
+    r.piece = to
+    let mid = to.cell(1)
+    r.events.push(.Drop { x: mid.x, y: mid.y, rows: fell })
+    r.settle()
+}
+
+// ---------------------------------------------------------------- the saddlebag
+
+/// Puts what was in a supply crate in the first empty slot.
+fn Run.unpack(mut r: Run) {
+    for i in 0..3u64 {
+        if r.bag[i] == NO_ITEM {
+            let id = r.rng.below(r.stock).to_u8()
+            // Two of the same is dull.
+            if r.bag[0] == id || r.bag[1] == id || r.bag[2] == id { id = r.rng.below(r.stock).to_u8() }
+            r.bag[i] = id
+            r.events.push(.Packed { id })
+            return
+        }
+    }
+    r.gold += 5
+    r.events.push(.Full)
+}
+
+/// The commonest and rarest cargo in the well, and how many kinds there are.
+fn Run.census(r: Run) -> (u8, u8, i32) {
+    let n: [i32; 16] = [0; 16]
+    for c in r.cells { n[(c & 15).to_u64()] += 1 }
+    let most: u8 = 0
+    let least: u8 = 0
+    let kinds: i32 = 0
+    for c in 1..7u8 {
+        let k = n[c.to_u64()]
+        if k == 0 { continue }
+        kinds += 1
+        if most == 0 || k > n[most.to_u64()] { most = c }
+        if least == 0 || k <= n[least.to_u64()] { least = c }
+    }
+    (most, least, kinds)
+}
+
+/// Uses what is in a slot; slot 3 means the first there is. It stays put if it would do nothing.
+pub fn Run.use_item(mut r: Run, slot: u64) {
+    if r.stage != .Fall || r.choosing() { return }
+    let at = slot
+    if at > 2 {
+        at = 0
+        while at < 2 && r.bag[at] == NO_ITEM { at += 1 }
+    }
+    let id = r.bag[at]
+    if id == NO_ITEM { return }
+    let size = (W * H).to_u64()
+    let census = r.census()
+    let able = match id {
+        TNT => r.height() > 0
+        POSTER | FIREWORKS => census.2 > 0
+        GATLING => r.near()
+        IRON => census.2 > 1
+        _ => true
+    }
+    if !able {
+        r.events.push(.Refused { id })
+        return
+    }
+    r.bag[at] = NO_ITEM
+    r.events.push(.Used { id })
+    match id {
+        GATLING => {
+            let n = std.num.max(r.foe.max / 4, 6)
+            r.hurt(n, if r.foe.id == STRONGBOX { KEY } else { LEAD })
+            return
+        }
+        COFFEE => {
+            r.lead = std.f32.min(r.lead + 25.0, TOP_LEAD)
+            r.shield = std.num.min(r.shield + 10, 40)
+            return
+        }
+        LASSO => { r.tied = TIED; return }
+        WATCH => {
+            r.noon = NOON + 4.0 * r.has(LONG_NOON).to_f32()
+            r.events.push(.Noon)
+            return
+        }
+        _ => {}
+    }
+    // The rest shake up the well. The falling piece waits, and comes back from the top.
+    r.aside = .Some(r.piece.load)
+    r.chain = 0
+    if id == IRON {
+        for i in 0..size { if r.cells[i] & 15 == census.1 { r.cells[i] = (r.cells[i] & 240) | census.0 } }
+        r.resolve()
+        return
+    }
+    r.doomed = Vec.filled(size, false)
+    r.births.clear()
+    match id {
+        TNT => for y in 0..3i32 { for x in 0..W { r.doom(x, y) } }
+        POSTER => for i in 0..size { if r.cells[i] & 15 == census.0 { r.doomed[i] = true } }
+        _ => for _ in 0..3 {
+            if r.random_cell() is .Some(c) {
+                r.set(c.x, c.y, r.at(c.x, c.y) & 31 | ROCKET)
+                r.doom(c.x, c.y)
+            }
+        }
+    }
+    r.blow()
+}
+
+pub fn Run.gravity(r: Run) -> f32 {
+    let base = std.f32.max(0.80 - 0.018 * r.met.to_f32(), 0.16)
+    if r.trail == 3 { base *= 0.5 }
+    if r.spook > 0.0 { base * 0.16 } else { base }
+}
+
+/// Takes a press. It is kept until the rules can use it, however long that is.
+pub fn Run.press(mut r: Run, act: Act) {
+    if r.stage == .Over || r.acts.len() >= WAITING { return }
+    // Hammering drop through a clear must not throw away pieces nobody has seen.
+    if r.stage != .Fall && (act == .Drop || act is .Item { .. }) && r.acts.contains(act) { return }
+    r.acts.push(act)
+}
+
+/// Carries out waiting presses in order. True when the piece is no longer in hand.
+fn Run.obey(mut r: Run) -> bool {
+    let dropped = false
+    let list = std.mem.take(mut r.acts)
+    for i in 0..list.len() {
+        // A clear holds the rest over for the next piece. A choice of perks forgets them.
+        if r.choosing() || r.stage == .Over { break }
+        if r.stage != .Fall {
+            r.acts.push(list[i])
+            continue
+        }
+        match list[i] {
+            .Left => { r.way = -1; r.going = -1; r.das = 0.0; let _ = r.shift(-1) }
+            .Right => { r.way = 1; r.going = 1; r.das = 0.0; let _ = r.shift(1) }
+            .Turn => { let _ = r.rotate(true) }
+            .Back => { let _ = r.rotate(false) }
+            .Drop => { r.hard_drop(); dropped = true }
+            .Item { slot } => r.use_item(slot)
+            .Confirm => {}
+        }
+    }
+    dropped || r.stage != .Fall || r.choosing()
+}
+
+/// Repeats a held direction.
+fn Run.glide(mut r: Run, dt: f32, k: Keys) {
+    let to: i32 = if k.left && k.right { r.way } else { if k.left { -1 } else { if k.right { 1 } else { 0 } } }
+    if to != r.going { r.going = to; r.das = 0.0 }
+    if to == 0 { return }
+    r.das = std.f32.min(r.das + dt, DAS + ARR * 2.0)
+    // Keep the charge through a clear, so the next piece is away at once.
+    if r.stage != .Fall { return }
+    while r.das >= DAS + ARR {
+        r.das -= ARR
+        if !r.shift(to) { break }
+    }
+}
+
+fn Run.handle(mut r: Run, dt: f32, k: Keys) {
+    if r.obey() { return }
+    r.glide(dt, k)
+    if !r.fits(Piece { y: r.piece.y - 1, ..r.piece }) {
+        r.fall = 0.0
+        r.lock += dt
+        if r.lock >= LOCK_DELAY { r.settle() }
+        return
+    }
+    let pace = r.gravity()
+    if k.down { pace = std.f32.min(pace, 0.035) }
+    r.fall += dt
+    while r.fall >= pace {
+        r.fall -= pace
+        let p = Piece { y: r.piece.y - 1, ..r.piece }
+        if !r.fits(p) { break }
+        r.piece = p
+        r.lock = 0.0
+    }
+}
+
+/// Ends the ride where it stands. The next step sees the rider off.
+pub fn Run.give_up(mut r: Run) { r.lead = -1.0 }
+
+pub fn Run.step(mut r: Run, dt: f32, k: Keys) {
+    r.time += dt
+    for act in k.acts() { r.press(act) }
+    if r.stage == .Over {
+        r.timer = std.f32.max(r.timer - dt, 0.0)
+        return
+    }
+    if r.choosing() {
+        r.settled += dt
+        let n = r.offers.len()
+        for act in std.mem.take(mut r.acts) {
+            match act {
+                .Left => { r.cursor = (r.cursor + n - 1) % n; r.events.push(.Nudge) }
+                .Right => { r.cursor = (r.cursor + 1) % n; r.events.push(.Nudge) }
+                .Confirm => if r.settled > CHOICE_DELAY { r.choose(); break }
+                _ => {}
+            }
+        }
+        return
+    }
+    r.travel(dt)
+    if r.choosing() || r.stage == .Over { return }
+    if r.stage == .Clear {
+        r.timer -= dt
+        r.glide(dt, k)
+        if r.timer <= 0.0 { r.collapse() }
+        return
+    }
+    if r.stage == .Tumble {
+        r.timer -= dt
+        r.glide(dt, k)
+        if r.timer <= 0.0 {
+            r.events.push(.Thump { far: r.span })
+            r.fell = Vec.filled((W * H).to_u64(), 0.0)
+            r.resolve()
+        }
+        return
+    }
+    r.noon = std.f32.max(r.noon - dt, 0.0)
+    r.handle(dt, k)
+}

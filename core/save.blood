@@ -1,0 +1,155 @@
+/// What the rider comes home to.
+namespace core
+
+pub struct Save {
+    gold: i32 = 0
+    /// Buildings raised; TOWN means the railway has come.
+    rank: i32 = 0
+    levels: Vec<u8>
+    done: Vec<i32>
+    rides: i32 = 0
+    /// Rides since a building went up.
+    tries: i32 = 0
+    best: i32 = 0
+    /// Railways finished.
+    frontier: i32 = 0
+    mute: bool = false
+    calm: bool = false
+    /// Whether the rider has been shown the ropes.
+    taught: bool = false
+}
+
+pub fn Save.new() -> Save { Save { levels: Vec.filled(TRADES, 0), done: [0, 0, 0] } }
+
+pub fn finished(s: Save) -> bool { s.rank >= TOWN.to_i32() }
+
+/// Every ride that builds nothing makes the next a little kinder.
+pub fn mercy(s: Save) -> i32 { std.num.min(s.tries * 6, 60) }
+
+/// How many kinds of item turn up in supply crates.
+pub fn stock(s: Save) -> u64 { if s.frontier > 0 { ITEMS.to_u64() } else { std.num.min(FIRST_ITEMS + s.rank.to_u64(), ITEMS.to_u64()) } }
+
+/// Building `i` is up and its owner is selling.
+pub fn open_for(s: Save, i: u8) -> bool { i.to_i32() < s.rank && i.to_u64() < TRADES }
+
+pub fn price(s: Save, i: u8) -> i32 {
+    let l = s.levels[i.to_u64()].to_i32()
+    30 + l * 30 + l * l * 14
+}
+
+pub fn buy(mut s: Save, i: u8) -> bool {
+    if !open_for(s, i) || s.levels[i.to_u64()] >= TOP_LEVEL || s.gold < price(s, i) { return false }
+    s.gold -= price(s, i)
+    s.levels[i.to_u64()] += 1
+    true
+}
+
+pub fn set_out(s: Save, seed: u64, trail: u8) -> Run {
+    let r = Run.start(seed, s.levels, trail, s.frontier)
+    r.mercy = mercy(s)
+    r.stock = stock(s)
+    r
+}
+
+/// Three different trails to choose from. The first ride is always the plain one.
+pub fn trails(s: Save, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0]
+    if s.rank == 0 { return out }
+    let g = Rng { state: seed }
+    while out.len() < 3 {
+        let id = 1 + g.below(TRAILS.to_u64() - 1).to_u8()
+        if !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// Where a ride leaves the bounties, without banking it. The view uses it live.
+pub fn progress(s: Save, r: Run) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let list = bounties(s.rank)
+    for i in 0..3u64 {
+        let b = list[i]
+        let had = s.done[i]
+        let v = match b.task {
+            .Beat => had + r.beaten
+            .Open => had + r.opened
+            .Crates => had + r.popped
+            .Blasts => had + r.blasts
+            .Veins => had + r.veins
+            .Reach => std.num.max(had, r.dist.to_i32())
+            .Chain => std.num.max(had, r.best_chain)
+            .Boss => if r.bosses.contains(b.what) { 1 } else { had }
+            .Purse => std.num.max(had, r.gold)
+        }
+        out.push(std.num.min(v, b.n))
+    }
+    out
+}
+
+/// Brings a ride home. True when its bounties raise a building.
+pub fn bank(mut s: Save, r: Run) -> bool {
+    s.gold += r.gold
+    s.rides += 1
+    s.best = std.num.max(s.best, r.dist.to_i32())
+    if finished(s) { return false }
+    s.done = progress(s, r)
+    s.tries += 1
+    let list = bounties(s.rank)
+    for i in 0..3u64 { if s.done[i] < list[i].n { return false } }
+    s.rank += 1
+    s.tries = 0
+    s.done = [0, 0, 0]
+    true
+}
+
+/// Rides the finished railway west and starts a new town. The best upgrade comes along.
+pub fn move_on(mut s: Save) -> bool {
+    if !finished(s) { return false }
+    let best: u64 = 0
+    for i in 0..TRADES { if s.levels[i] > s.levels[best] { best = i } }
+    let level = s.levels[best]
+    s.levels = Vec.filled(TRADES, 0)
+    s.levels[best] = level
+    s.frontier += 1
+    s.rank = 0
+    s.gold = 0
+    s.tries = 0
+    s.done = [0, 0, 0]
+    true
+}
+
+fn bit(b: bool) -> i32 { if b { 1 } else { 0 } }
+
+pub fn Save.encode(s: Save) -> str {
+    let out: str = "town=1\n"
+    for p in [("gold", s.gold), ("rank", s.rank), ("rides", s.rides), ("tries", s.tries), ("best", s.best), ("frontier", s.frontier), ("mute", bit(s.mute)), ("calm", bit(s.calm)), ("taught3", bit(s.taught))] {
+        out.push("${p.0}=${p.1}\n")
+    }
+    for i in 0..s.levels.len() { out.push("level$i=${s.levels[i]}\n") }
+    for i in 0..s.done.len() { out.push("done$i=${s.done[i]}\n") }
+    out
+}
+
+/// Reads a save, keeping defaults for anything missing or out of range.
+pub fn Save.decode(text: str) -> Save {
+    let s = Save.new()
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 {
+            let key = parts[0].trim()
+            let v = std.num.clamp(std.num.parse_i64(parts[1].trim()) ?? 0, 0, 1000000).to_i32()
+            if key == "gold" { s.gold = v }
+            if key == "rank" { s.rank = std.num.min(v, TOWN.to_i32()) }
+            if key == "rides" { s.rides = v }
+            if key == "tries" { s.tries = v }
+            if key == "best" { s.best = v }
+            if key == "frontier" { s.frontier = std.num.min(v, 99) }
+            if key == "mute" { s.mute = v == 1 }
+            if key == "calm" { s.calm = v == 1 }
+            if key == "taught3" { s.taught = v == 1 }
+            for i in 0..TRADES { if key == "level$i" { s.levels[i] = std.num.min(v, TOP_LEVEL.to_i32()).to_u8() } }
+            for i in 0..3u64 { if key == "done$i" { s.done[i] = v } }
+        }
+    }
+    s
+}

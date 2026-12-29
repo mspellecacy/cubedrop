@@ -1,0 +1,474 @@
+namespace core
+
+priv fn ride() -> Run {
+    let r = Run.start(7, Vec.filled(TRADES, 0), 0, 0)
+    r.foe = Foe { id: 0, hp: 100, max: 100, away: 0.0, fuse: 50.0, every: 50.0, shove: 10.0 }
+    r.cells = Vec.filled((W * H).to_u64(), 0)
+    r.pile = 0
+    r.next_piece()
+    r.events.clear()
+    r
+}
+
+priv fn fill(mut r: Run, y: i32, gap: i32, c: u8) { for x in 0..W { if x != gap { r.set(x, y, c) } } }
+
+/// An upright I over the last column.
+priv fn upright(cargo: u8) -> Piece { Piece { load: Load { shape: 0, cargo }, rot: 1, x: 7, y: 10 } }
+
+test "every shape has four cells inside its box in all rotations" {
+    for shape in 0..7u8 {
+        for rot in 0..4u8 {
+            let p = Piece { load: Load { shape, cargo: 1 }, rot, x: 0, y: 0 }
+            for i in 0..4u64 {
+                let c = p.cell(i)
+                assert c.x >= 0 && c.x < box_size(shape) && c.y >= 0 && c.y < box_size(shape)
+            }
+        }
+    }
+}
+
+test "the same seed deals the same ride" {
+    let a = Run.start(5, Vec.filled(TRADES, 0), 0, 0)
+    let b = Run.start(5, Vec.filled(TRADES, 0), 0, 0)
+    for i in 0..6u64 { assert a.queue[i].shape == b.queue[i].shape && a.queue[i].cargo == b.queue[i].cargo }
+    assert a.foe.id == b.foe.id
+}
+
+test "only keys open a strongbox, and a choice of three stops the world" {
+    let r = ride()
+    r.foe = Foe { id: STRONGBOX, hp: 3, max: 3, away: 0.0, fuse: 9.0, every: 9.0, shove: 0.0 }
+    r.hurt(50, LEAD)
+    assert r.foe.id == STRONGBOX && r.opened == 0
+    r.hurt(3, KEY)
+    assert r.opened == 1 && r.offers.len() == 3
+    let d = r.dist
+    r.step(0.1, Keys { confirm: true })
+    assert r.choosing() && r.dist == d
+    r.step(0.6, Keys { confirm: true })
+    assert !r.choosing()
+}
+
+test "a strongbox left alone is ridden past" {
+    let r = ride()
+    r.foe = Foe { id: STRONGBOX, hp: 3, max: 3, away: 0.0, fuse: 0.01, every: 9.0, shove: 0.0 }
+    r.step(0.02, Keys {})
+    assert r.foe.id != STRONGBOX && r.opened == 0
+}
+
+test "shield soaks up a shove and its trick" {
+    let r = ride()
+    r.foe.id = 4
+    r.shield = 12
+    let lead = r.lead
+    r.strike()
+    assert r.shield == 2 && r.lead == lead && r.pending == 0
+    r.strike()
+    assert r.shield == 0 && r.lead < lead && r.pending == 1
+}
+
+test "falling off the trail ends the ride" {
+    let r = ride()
+    r.lead = 0.001
+    r.step(0.1, Keys {})
+    assert r.stage == .Over
+}
+
+test "bucking rows never traps the falling piece" {
+    for seed in 0..40u64 {
+        let r = ride()
+        r.rng.state = seed
+        r.foe.id = 11
+        for y in 0..12i32 { fill(mut r, y, 5, ROCK) }
+        r.piece = Piece { load: Load { shape: 0, cargo: 1 }, rot: 1, x: 3, y: 2 }
+        assert r.fits(r.piece)
+        r.strike()
+        assert r.fits(r.piece)
+    }
+}
+
+test "bounties raise a building, whose owner sells" {
+    let s = Save.new()
+    let r = ride()
+    r.popped = 150
+    r.beaten = 1
+    r.dist = 70.0
+    r.gold = 30
+    assert !bank(mut s, r)
+    assert !buy(mut s, 0)
+    r.beaten = 2
+    assert bank(mut s, r)
+    assert s.rank == 1 && s.done[0] == 0
+    assert buy(mut s, 0) && s.gold == 30 && s.levels[0] == 1
+    assert !buy(mut s, 1)
+}
+
+test "a save survives the round trip, and nonsense does not break it" {
+    let s = Save.new()
+    s.gold = 123
+    s.rank = 5
+    s.levels[3] = 4
+    s.done = [1, 2, 3]
+    s.frontier = 2
+    s.taught = true
+    let t = Save.decode(s.encode())
+    assert t.encode() == s.encode()
+    let u = Save.decode("gold=-5\nrank=99\nlevel0=200\nwhat\n=\n")
+    assert u.gold == 0 && u.rank == TOWN.to_i32() && u.levels[0] == TOP_LEVEL
+}
+
+test "moving on keeps the best upgrade" {
+    let s = Save.new()
+    assert !move_on(mut s)
+    s.rank = TOWN.to_i32()
+    s.levels[2] = 6
+    s.levels[1] = 3
+    assert move_on(mut s)
+    assert s.frontier == 1 && s.rank == 0 && s.levels[2] == 6 && s.levels[1] == 0
+}
+
+/// Lets the bot ride until it falls behind.
+priv fn ride_out(mut r: Run) {
+    let h = Hand.new(0.14, 1.5)
+    for _ in 0..150000 {
+        if r.stage == .Over { break }
+        r.step(0.0166667, h.keys(r, 0.0166667))
+        r.events.clear()
+    }
+}
+
+test "whole rides end" {
+    for seed in 1..4u64 {
+        let r = Run.start(seed, Vec.filled(TRADES, 0), (seed % 7).to_u8(), 0)
+        ride_out(mut r)
+        assert r.stage == .Over && r.dist > 20.0
+    }
+}
+
+test "giving up ends a ride even on open trail" {
+    let r = Run.start(5, Vec.filled(TRADES, 0), 0, 0)
+    r.step(1.0 / 60.0, Keys {})
+    r.give_up()
+    r.step(1.0 / 60.0, Keys {})
+    assert r.stage == .Over
+}
+
+test "two taps in one tick move two cells, in order" {
+    let r = ride()
+    let x = r.piece.x
+    r.press(.Left)
+    r.press(.Left)
+    r.press(.Right)
+    r.press(.Left)
+    r.step(1.0 / 60.0, Keys {})
+    assert r.piece.x == x - 2
+}
+
+test "rolling from left to right keeps the piece moving right" {
+    let r = ride()
+    for _ in 0..30 { r.step(1.0 / 60.0, Keys { left: true }) }
+    let x = r.piece.x
+    r.press(.Right)
+    for _ in 0..30 { r.step(1.0 / 60.0, Keys { left: true, right: true }) }
+    assert r.piece.x > x + 4
+}
+
+/// Lets things finish blowing up and falling.
+priv fn calm(mut r: Run) { for _ in 0..3000 { if r.stage == .Fall || r.choosing() { break } else { r.step(1.0 / 60.0, Keys {}) } } }
+
+test "alike crates touching blow up wherever they are" {
+    let r = ride()
+    r.set(8, 0, LEAD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    assert r.stage == .Clear && r.veins == 1 && r.popped == 5
+    assert r.foe.hp < 100
+    calm(mut r)
+    assert r.height() == 0
+}
+
+test "three alike stay put" {
+    let r = ride()
+    r.piece = Piece { load: Load { shape: 0, cargo: LEAD, other: GOLD }, rot: 1, x: 7, y: 10 }
+    r.hard_drop()
+    assert r.stage == .Fall && r.popped == 0
+}
+
+test "a piece breaks up over a gap" {
+    let r = ride()
+    r.set(0, 0, ROCK)
+    r.piece = Piece { load: Load { shape: 1, cargo: GOLD, other: KEY }, rot: 0, x: 0, y: 4 }
+    r.hard_drop()
+    assert r.stage == .Tumble
+    calm(mut r)
+    assert r.at(1, 0) == GOLD && r.at(1, 1) == KEY && r.at(0, 1) == GOLD && r.at(1, 2) == 0
+}
+
+test "rock only goes when something blows up beside it" {
+    let r = ride()
+    fill(mut r, 0, 9, ROCK)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    calm(mut r)
+    // Four lead went and took the rock they touched.
+    assert r.at(8, 0) == 0 && r.at(7, 0) == ROCK
+}
+
+test "a blast refills the well" {
+    let r = ride()
+    r.pile = 12
+    r.set(8, 0, LEAD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    calm(mut r)
+    let n: i32 = 0
+    for c in r.cells { if c != 0 { n += 1 } }
+    assert n > 6
+}
+
+test "what falls can set off a chain, and links are worth more" {
+    let r = ride()
+    // Gold sits on lead: once the lead goes, five gold touch.
+    for x in 0..4i32 { r.set(x, 0, LEAD); r.set(x, 1, GOLD) }
+    r.set(4, 0, GOLD)
+    r.set(4, 1, KEY)
+    r.piece = Piece { load: Load { shape: 0, cargo: LEAD }, rot: 1, x: -2, y: 8 }
+    r.set(0, 1, 0)
+    r.set(5, 0, GOLD)
+    r.hard_drop()
+    calm(mut r)
+    assert r.best_chain >= 2 && r.gold > 0
+}
+
+test "kegs set each other off and rockets clear the cross" {
+    let r = ride()
+    r.set(8, 0, LEAD | KEG)
+    r.set(6, 0, KEY | KEG)
+    r.set(4, 0, SHOE | ROCKET)
+    r.set(0, 0, GOLD)
+    r.set(4, 1, GOLD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    assert r.stage == .Clear
+    calm(mut r)
+    assert r.height() == 0
+}
+
+test "a big group leaves a keg behind" {
+    let r = ride()
+    for x in 0..5i32 { r.set(x, 0, GRIT) }
+    r.piece = Piece { load: Load { shape: 0, cargo: GRIT }, rot: 0, x: 0, y: 4 }
+    r.hard_drop()
+    calm(mut r)
+    let kegs: i32 = 0
+    for c in r.cells { if c & KEG != 0 { kegs += 1 } }
+    assert kegs == 1 && r.height() == 1
+}
+
+test "beaten foes rain crates" {
+    let r = ride()
+    r.foe.hp = 1
+    r.set(8, 0, LEAD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    assert r.beaten == 1 && r.loot >= 4
+    let rained = false
+    for _ in 0..200 {
+        r.step(1.0 / 60.0, Keys {})
+        for e in r.events { if e is .Rain { .. } { rained = true } }
+    }
+    assert rained && r.loot == 0
+}
+
+test "nobody shoves while crates are going off, or at High Noon" {
+    let r = ride()
+    r.foe.fuse = 0.05
+    r.set(8, 0, GOLD)
+    r.piece = upright(GOLD)
+    r.hard_drop()
+    let lead = r.lead
+    for _ in 0..8 { r.step(1.0 / 60.0, Keys {}) }
+    assert r.lead == lead && r.foe.fuse == 0.05
+    calm(mut r)
+    r.noon = 2.0
+    for _ in 0..30 { r.step(1.0 / 60.0, Keys {}) }
+    assert r.lead == lead
+}
+
+test "enough mayhem brings High Noon, which doubles everything" {
+    let r = ride()
+    r.heat = 99.0
+    r.set(8, 0, GOLD)
+    r.piece = upright(GOLD)
+    r.hard_drop()
+    assert r.noon > 0.0 && r.heat == 0.0
+}
+
+test "shots with nothing in range are kept for the next foe" {
+    let r = ride()
+    r.foe.away = 9.0
+    r.set(8, 0, LEAD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    let had = r.ammo
+    assert had > 0 && r.foe.hp == 100
+    for _ in 0..200 { r.step(0.016, Keys {}) }
+    assert r.ammo == 0 && r.foe.hp == 100 - had * 2
+}
+
+test "a cave-in empties the well and costs ground, not the ride" {
+    let r = ride()
+    // Three-high stripes of rock with a gap in each row, too tall to settle under the rim.
+    for y in 0..21i32 { for x in 0..9i32 { r.set(x, y, 1 + ((x + y * 2) % 6).to_u8()) } }
+    let lead = r.lead
+    r.cave_in()
+    assert r.height() == 0 && r.lead == lead - CAVE_IN && r.stage != .Over
+}
+
+test "presses made while crates blow wait for the next piece" {
+    let r = ride()
+    r.set(8, 0, LEAD)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    assert r.stage == .Clear
+    r.press(.Drop)
+    r.press(.Drop)
+    let n = r.pieces
+    for _ in 0..70 { r.step(1.0 / 60.0, Keys {}) }
+    assert r.pieces == n + 2
+}
+
+test "giving up works at High Noon too" {
+    let r = ride()
+    r.noon = 5.0
+    r.give_up()
+    r.step(1.0 / 60.0, Keys {})
+    assert r.stage == .Over
+}
+
+test "the landing preview is where the crates end up" {
+    for seed in 0..30u64 {
+        let r = Run.start(seed, Vec.filled(TRADES, 0), 0, 0)
+        for _ in 0..200 { if r.stage != .Fall { r.step(1.0 / 60.0, Keys {}) } }
+        r.piece.x = (seed % 7).to_i32()
+        let want = r.landing()
+        let load = r.piece.load
+        let boom = r.promise().contains(true)
+        r.hard_drop()
+        assert boom == (r.stage == .Clear) || r.stage == .Tumble
+        for i in 0..4u64 { assert r.at(want[i].x, want[i].y) == load.crate(i) }
+    }
+}
+
+test "perks wait for the chain to finish" {
+    let r = ride()
+    r.foe = Foe { id: STRONGBOX, hp: 1, max: 1, away: 0.0, fuse: 9.0, every: 9.0, shove: 0.0 }
+    r.set(8, 0, KEY)
+    r.piece = upright(KEY)
+    r.hard_drop()
+    assert r.opened == 1 && !r.choosing()
+    for _ in 0..900 { if !r.choosing() { r.step(1.0 / 60.0, Keys {}) } }
+    assert r.choosing() && r.stage == .Fall
+}
+
+test "a blast beside a supply crate packs an item, and a full bag pays gold" {
+    let r = ride()
+    r.set(8, 0, SUPPLY)
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    calm(mut r)
+    assert r.bag[0] != NO_ITEM && r.bag[1] == NO_ITEM && !r.cells.contains(SUPPLY)
+    r.bag = [TNT, TNT, TNT]
+    r.set(8, 0, SUPPLY)
+    r.piece = upright(LEAD)
+    let gold = r.gold
+    r.hard_drop()
+    assert r.gold == gold + 5 && r.bag[0] == TNT
+}
+
+test "supply crates never match each other" {
+    let r = ride()
+    for x in 0..6i32 { r.set(x, 0, SUPPLY) }
+    r.piece = upright(LEAD)
+    r.piece.load.other = GOLD
+    r.hard_drop()
+    calm(mut r)
+    assert r.at(0, 0) == SUPPLY && r.at(5, 0) == SUPPLY
+}
+
+test "blowing up crates brings supply crates" {
+    let r = ride()
+    r.mail = 1
+    r.piece = upright(LEAD)
+    r.hard_drop()
+    calm(mut r)
+    assert r.cells.contains(SUPPLY) && r.parcels == 0
+}
+
+test "TNT clears three rows and gives the falling piece back" {
+    let r = ride()
+    for y in 0..3i32 { fill(mut r, y, y, ROCK) }
+    let load = r.piece.load
+    r.bag = [NO_ITEM, TNT, NO_ITEM]
+    r.step(1.0 / 60.0, Keys { item: 2 })
+    assert r.stage == .Clear && r.bag[1] == NO_ITEM
+    calm(mut r)
+    assert !r.cells.contains(ROCK)
+    assert r.piece.load.shape == load.shape && r.piece.load.cargo == load.cargo
+}
+
+test "an item that would do nothing stays in the bag" {
+    let r = ride()
+    r.foe.away = 50.0
+    r.bag = [GATLING, POSTER, IRON]
+    for i in 0..3u64 { r.use_item(i) }
+    assert r.bag[0] == GATLING && r.bag[1] == POSTER && r.bag[2] == IRON && r.stage == .Fall
+}
+
+test "a roped foe neither strikes nor gains" {
+    let r = ride()
+    r.foe.fuse = 1.0
+    r.bag[0] = LASSO
+    let lead = r.lead
+    r.use_item(0)
+    r.piece.y = 19
+    for _ in 0..120 { r.travel(1.0 / 60.0) }
+    assert r.lead == lead && r.foe.fuse == 1.0
+    for _ in 0..720 { r.travel(1.0 / 60.0) }
+    assert r.lead < lead
+}
+
+test "every item can be used mid-fall and the ride goes on" {
+    for id in 0..ITEMS {
+        for seed in 0..12u64 {
+            let r = Run.start(seed, Vec.filled(TRADES, 0), 0, 0)
+            r.foe = Foe { id: 0, hp: 900, max: 900, away: 0.0, fuse: 500.0, every: 500.0, shove: 1.0 }
+            calm(mut r)
+            r.bag[2] = id
+            r.use_item(3)
+            assert r.bag[2] == NO_ITEM || r.bag[2] != id || r.stage == .Clear
+            calm(mut r)
+            assert r.stage == .Fall && r.aside is .None && r.fits(r.piece)
+        }
+    }
+}
+
+test "holding a chain up does not use an item twice" {
+    let r = ride()
+    fill(mut r, 0, 9, ROCK)
+    r.bag = [TNT, TNT, NO_ITEM]
+    r.press(.Item { slot: 0 })
+    r.press(.Item { slot: 0 })
+    calm(mut r)
+    r.step(1.0 / 60.0, Keys {})
+    calm(mut r)
+    assert r.bag[1] == TNT
+}
+
+test "each building adds an item to the supply crates" {
+    let s = Save.new()
+    assert stock(s) == 4
+    s.rank = 2
+    assert set_out(s, 1, 0).stock == 6
+    s.rank = 8
+    assert stock(s) == 8
+}

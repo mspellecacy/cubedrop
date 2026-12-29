@@ -1,0 +1,6 @@
+.blood/
+/cubedrop
+/dist/
+*.o
+*.ppm
+/balance

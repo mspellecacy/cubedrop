@@ -1,0 +1,356 @@
+/// The sets: four places along the trail, and the buildings that stand in them.
+namespace game
+
+/// World units for each yard ridden.
+pub const STRIDE: f32 = 0.9
+
+struct Look {
+    path: u32
+    path2: u32
+    ground: u32
+    ground2: u32
+    rock: u32
+    rock2: u32
+    top: u32
+    low: u32
+    stars: bool
+    mood: gfx.Mood
+}
+
+fn fog(c: u32, a: f32) -> gfx.Col {
+    let k = gfx.hex(c)
+    k.a = a
+    k
+}
+
+fn look(z: i32) -> Look {
+    match z % core.ZONES {
+        0 => Look {
+            path: 0xD8A868, path2: 0xB88450, ground: 0xC89858, ground2: 0x9C9048, rock: 0xD88850, rock2: 0xA05838, top: 0x3C8CD8, low: 0xFFE8B8, stars: false
+            mood: gfx.Mood { sun: gfx.norm(gfx.v3(-0.55, 0.72, 0.62)), lamp: gfx.lit(0xFFE4B8, 2.3), sky: gfx.lit(0xA0C8F0, 0.50), earth: gfx.lit(0xC89058, 0.34), fog: fog(0xF4D4A4, 0.016) }
+        }
+        1 => Look {
+            path: 0xD0946C, path2: 0xAC6C4C, ground: 0xBC7454, ground2: 0x945040, rock: 0xCC6C48, rock2: 0x843028, top: 0x5C3C94, low: 0xFFA850, stars: false
+            mood: gfx.Mood { sun: gfx.norm(gfx.v3(-0.78, 0.46, 0.52)), lamp: gfx.lit(0xFFB880, 2.3), sky: gfx.lit(0xA080D0, 0.48), earth: gfx.lit(0xB05040, 0.34), fog: fog(0xF08C58, 0.019) }
+        }
+        2 => Look {
+            path: 0x8C80A0, path2: 0x6C6084, ground: 0x545C80, ground2: 0x445070, rock: 0x5C6088, rock2: 0x3C3C60, top: 0x0A0E30, low: 0x34488C, stars: true
+            mood: gfx.Mood { sun: gfx.norm(gfx.v3(0.42, 0.74, 0.52)), lamp: gfx.lit(0xA0B8F8, 0.95), sky: gfx.lit(0x586CB0, 0.62), earth: gfx.lit(0x503C70, 0.42), fog: fog(0x1C2860, 0.024) }
+        }
+        _ => Look {
+            path: 0xC8D0E4, path2: 0xA0A8C4, ground: 0xE4ECFA, ground2: 0x8088A8, rock: 0xF0F4FF, rock2: 0x6C749C, top: 0x5C90DC, low: 0xFFDCE0, stars: false
+            mood: gfx.Mood { sun: gfx.norm(gfx.v3(-0.62, 0.60, 0.60)), lamp: gfx.lit(0xFFE0D0, 1.65), sky: gfx.lit(0xA0C0FF, 0.62), earth: gfx.lit(0x8898C8, 0.40), fog: fog(0xD0DCF4, 0.022) }
+        }
+    }
+}
+
+/// Evening in town: a low sun, and every window lit.
+fn dusk() -> gfx.Mood {
+    gfx.Mood { sun: gfx.norm(gfx.v3(-0.72, 0.48, 0.58)), lamp: gfx.lit(0xFFAC78, 1.35), sky: gfx.lit(0x7070C8, 0.55), earth: gfx.lit(0x784860, 0.38), fog: fog(0x8C5080, 0.020) }
+}
+
+fn draw_sky(mut l: gfx.Layer, top: gfx.Col, low: gfx.Col, stars: bool) {
+    let b = low
+    b.a = if stars { 1.0 } else { 0.0 }
+    l.block(gfx.v3(0.0, 18.0, -92.0), gfx.v3(150.0, 62.0, 0.5), gfx.NO_TURN, gfx.SKY, top, b)
+}
+
+pub fn App.zone_at(a: App, x: f32) -> i32 {
+    let z: i32 = 0
+    for b in a.bounds { if x >= b { z += 1 } }
+    z % core.ZONES
+}
+
+fn lift(i: i32, row: i32) -> f32 { std.f32.floor(gfx.hash(i, row) * 3.0) * 0.25 }
+
+/// Everything along the trail, for whatever stretch the camera sees.
+pub fn App.draw_land(a: App, mut g: gfx.Gfx) {
+    let scroll = a.scroll
+    g.set.slide = scroll
+    let here = look(a.zone_at(scroll + 20.0))
+    let was = look(a.zone_at(scroll - 30.0))
+    draw_sky(mut g.set, gfx.mixc(a.top, a.top, 0.0), a.low, here.stars && was.stars)
+    // Slabs of ground in rising steps.
+    let first = std.f32.floor((scroll - 18.0) / 4.0).to_i32()
+    for n in first..first + 11 {
+        let ax = n.to_f32() * 4.0 + 2.0
+        let k = look(a.zone_at(ax))
+        let x = ax - scroll
+        let snow = a.zone_at(ax) == 3
+        let mat = if snow { gfx.SNOW } else { gfx.SAND }
+        g.set.build(gfx.v3(x, -1.0, 0.2), gfx.v3(4.0, 1.0, 5.2), gfx.SAND, k.path, k.path2)
+        g.set.build(gfx.v3(x, -1.6, 5.6), gfx.v3(4.0, 1.45 - lift(n, 3) * 0.6, 5.6), mat, k.ground, k.ground2)
+        g.set.build(gfx.v3(x, -1.0, -4.6), gfx.v3(4.0, 1.12 + lift(n, 1), 4.4), mat, k.ground, k.ground2)
+        g.set.build(gfx.v3(x, -1.0, -9.6), gfx.v3(4.0, 1.6 + lift(n, 2) * 2.0, 5.6), mat, k.ground, k.ground2)
+    }
+    let wide = std.f32.floor((scroll - 40.0) / 10.0).to_i32()
+    for n in wide..wide + 9 {
+        let ax = n.to_f32() * 10.0 + 5.0
+        let k = look(a.zone_at(ax))
+        g.set.build(gfx.v3(ax - scroll, -1.0, -19.0), gfx.v3(10.0, 2.2 + lift(n, 9) * 2.0, 13.0), if a.zone_at(ax) == 3 { gfx.SNOW } else { gfx.SAND }, k.ground, k.ground2)
+    }
+    g.set.build(gfx.v3(0.0, -1.0, -58.0), gfx.v3(180.0, 2.4, 66.0), if a.zone_at(scroll) == 3 { gfx.SNOW } else { gfx.SAND }, here.ground, here.ground2)
+    // Far rock, in two ranks.
+    for rank in 0..2i32 {
+        let gap: f32 = if rank == 0 { 11.0 } else { 8.5 }
+        let z: f32 = if rank == 0 { -56.0 } else { -31.0 }
+        let half: f32 = if rank == 0 { 50.0 } else { 34.0 }
+        let from = std.f32.floor((scroll - half) / gap).to_i32()
+        for n in from..from + (half * 2.0 / gap).to_i32() + 2 {
+            let ax = n.to_f32() * gap + gfx.hash(n, 21 + rank) * 4.0
+            let zone = a.zone_at(ax)
+            let k = look(zone)
+            let big = gfx.hash(n, 23 + rank)
+            if zone == 0 && big < 0.42 { continue }
+            let w = 4.0 + gfx.hash(n, 24 + rank) * 6.0
+            let h = match zone { 0 => 4.0 + big * 7.0, 1 => 8.0 + big * 9.0, 2 => 3.0 + big * 4.0, _ => 7.0 + big * 10.0 }
+            if rank == 0 { h *= 1.6 }
+            let mat = if zone == 3 { gfx.SNOW } else { gfx.STONE }
+            let c = gfx.hex(k.rock)
+            c.a = gfx.hash(n, 25) * 0.9
+            for s in 0..3i32 {
+                let f = 1.0 - s.to_f32() * (if zone == 3 { 0.30 } else { 0.16 })
+                let foot = h * (if s == 0 { 0.0 } else { if s == 1 { 0.45 } else { 0.74 } })
+                let tall = h * (if s == 0 { 0.45 } else { if s == 1 { 0.29 } else { 0.26 } })
+                g.set.block(gfx.v3(ax - scroll + (gfx.hash(n, 26 + s) - 0.5) * 1.2, 0.6 + foot + tall * 0.5, z - gfx.hash(n, 28) * 5.0), gfx.v3(w * f, tall, 5.0 * f), gfx.NO_TURN, mat, c, gfx.hex(k.rock2))
+            }
+        }
+    }
+    a.draw_props(mut g)
+    // Clouds drift on their own.
+    for i in 0..7i32 {
+        let span: f32 = 110.0
+        let at = i.to_f32() * 17.0 + gfx.hash(i, 61) * 9.0 + a.t * 0.5 - scroll * 0.25
+        let x = at - std.f32.floor(at / span) * span - 55.0
+        let o = gfx.Pose { p: gfx.v3(x, 17.0 + gfx.hash(i, 62) * 9.0, -80.0 + gfx.hash(i, 63) * 4.0), sx: 2.2 + gfx.hash(i, 64) * 1.6, sy: 1.8 }
+        o.tint = gfx.mixc(a.low, gfx.Col { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }, 0.4)
+        o.tint.a = 0.0
+        g.set.put(a.art.props[CLOUD], o)
+    }
+    a.draw_air(mut g)
+}
+
+fn App.draw_props(a: App, mut g: gfx.Gfx) {
+    let scroll = a.scroll
+    // Two rows behind the road, one in front.
+    for row in 0..3i32 {
+        let gap: f32 = match row { 0 => 2.3, 1 => 3.4, _ => 3.9 }
+        let half: f32 = match row { 0 => 15.0, 1 => 19.0, _ => 12.0 }
+        let from = std.f32.floor((scroll - half) / gap).to_i32()
+        for n in from..from + (half * 2.0 / gap).to_i32() + 2 {
+            let ax = n.to_f32() * gap + gfx.hash(n, 31 + row) * 1.6
+            let zone = a.zone_at(ax)
+            let r = gfx.hash(n, 41 + row)
+            let big = gfx.hash(n, 45 + row)
+            let slab = std.f32.floor(ax / 4.0).to_i32()
+            let p = match row {
+                0 => gfx.v3(ax - scroll, 0.12 + lift(slab, 1), -3.2 - gfx.hash(n, 51) * 2.8)
+                1 => gfx.v3(ax - scroll, 0.6 + lift(slab, 2) * 2.0, -7.6 - gfx.hash(n, 52) * 3.6)
+                _ => gfx.v3(ax - scroll, -0.15 - lift(slab, 3) * 0.6, 4.2 + gfx.hash(n, 53) * 2.6)
+            }
+            let flip: f32 = if big > 0.5 { 1.0 } else { -1.0 }
+            let s = flip * (0.85 + big * 0.35)
+            if row == 2 {
+                g.set.stand(a.art.props[match zone { 3 => SNOW_TUFT, 2 => TUFT, _ => if r > 0.5 { DRY_TUFT } else { PEBBLES } }], p, s * 1.2)
+                continue
+            }
+            let what: Option<u64> = match zone {
+                0 => if r < 0.24 { .Some(CACTUS) } else { if r < 0.36 { .Some(BARREL_CACTUS) } else { if r < 0.56 { .Some(BUSH) } else { if r < 0.62 { .Some(SKULL) } else { if r < 0.68 { .Some(WHEEL) } else { .Some(DRY_TUFT) } } } } }
+                1 => if r < 0.14 { .Some(CACTUS) } else { if r < 0.26 { .Some(BUSH) } else { if r < 0.34 { .Some(SKULL) } else { if r < 0.42 { .Some(BARREL) } else { if r < 0.62 { .Some(PEBBLES) } else { if r < 0.82 { .None } else { .Some(DRY_TUFT) } } } } } }
+                2 => if r < 0.34 { .Some(GRAVE) } else { if r < 0.50 { .Some(CROSS) } else { if r < 0.68 { .Some(DEAD_TREE) } else { if r < 0.74 { .Some(SKULL) } else { .Some(TUFT) } } } }
+                _ => if r < 0.58 { .Some(PINE) } else { if r < 0.70 { .Some(PEBBLES) } else { .Some(SNOW_TUFT) } }
+            }
+            if what is .Some(id) { g.set.stand(a.art.props[id], p, s * (if row == 1 && (id == CACTUS || id == PINE) { 1.35 } else { 1.0 })) } else {
+                // Canyon walls crowd in close.
+                let k = look(zone)
+                let h = 1.6 + big * 3.4
+                g.set.build(gfx.v3(p.x, p.y - 0.3, p.z - 1.0), gfx.v3(1.6 + big * 1.6, h, 1.6), gfx.STONE, k.rock, k.rock2)
+                g.set.build(gfx.v3(p.x + 1.0, p.y - 0.3, p.z - 0.4), gfx.v3(1.2, h * 0.5, 1.4), gfx.STONE, k.rock, k.rock2)
+            }
+        }
+    }
+    // Telegraph poles, a fence, lamps by the graves.
+    let gap: f32 = 9.0
+    let from = std.f32.floor((scroll - 18.0) / gap).to_i32()
+    for n in from..from + 6 {
+        let ax = n.to_f32() * gap
+        let x = ax - scroll
+        let zone = a.zone_at(ax)
+        let y: f32 = 0.0
+        if zone == 2 {
+            g.set.build(gfx.v3(x, y, -2.1), gfx.v3(0.16, 2.3, 0.16), gfx.PLANK, 0x5C4848, 0x443438)
+            g.set.build(gfx.v3(x + 0.25, y + 2.2, -2.1), gfx.v3(0.7, 0.12, 0.12), gfx.PLANK, 0x5C4848, 0x443438)
+            let sway = gfx.sin(a.t * 1.4 + n.to_f32()) * 0.05
+            let p = gfx.v3(x + 0.52 + sway, y + 1.18, -2.1)
+            g.set.stand(a.art.props[LANTERN], p, 0.9)
+            let q = gfx.add(p, gfx.v3(0.0, 0.5, 0.2))
+            let flick = 1.0 + gfx.sin(a.t * 9.0 + n.to_f32() * 3.0) * 0.08
+            g.set.glow(q, 3.0, gfx.fade(gfx.hex(0xFFA040), 0.42 * flick))
+            g.set.lamp(q, 6.5, gfx.lit(0xFFA050, 2.6 * flick))
+        } else {
+            g.set.build(gfx.v3(x, y, -5.8), gfx.v3(0.22, 6.0, 0.22), gfx.PLANK, 0x7C5038, 0x5C3828)
+            g.set.build(gfx.v3(x, y + 5.2, -5.8), gfx.v3(1.7, 0.16, 0.16), gfx.PLANK, 0x7C5038, 0x5C3828)
+            for s in 0..6i32 {
+                let t = s.to_f32() / 6.0
+                let u = (s + 1).to_f32() / 6.0
+                for side in [-0.7f32, 0.7f32] { g.set.beam(gfx.v3(x + side + t * gap, 5.4 - t * (1.0 - t) * 3.0, -5.8), gfx.v3(x + side + u * gap, 5.4 - u * (1.0 - u) * 3.0, -5.8), 0.035, gfx.PLAIN, 0x3C2C30, 0x3C2C30) }
+            }
+        }
+        if gfx.hash(n, 71) > 0.45 && zone != 1 {
+            let c: u32 = if zone == 2 { 0x54486C } else { 0x9C6C44 }
+            for i in 0..4i32 { g.set.build(gfx.v3(x + i.to_f32() * 1.3, 0.0, -2.5), gfx.v3(0.16, 1.05 + gfx.hash(n, i) * 0.2, 0.16), gfx.PLANK, c, gfx.tone(c, 0.7)) }
+            for y2 in [0.42f32, 0.82f32] { g.set.block(gfx.v3(x + 1.95, y2, -2.42), gfx.v3(4.3, 0.13, 0.08), gfx.turn(gfx.v3(0.0, 0.0, 1.0), (gfx.hash(n, 5) - 0.5) * 0.06), gfx.SIDING, gfx.hex(c), gfx.hex(gfx.tone(c, 0.7))) }
+        }
+        // Now and then somebody lives out here.
+        if n % 5 == 2 && zone != 1 { house(mut g.set, a.art, gfx.v3(x + 3.0, 0.9, -11.0), (n % 3 + 3).to_u8() % 6, 1.0, zone == 2, a.t) }
+    }
+}
+
+/// What hangs in the air: motes, fireflies or snow, and the light coming through it.
+fn App.draw_air(a: App, mut g: gfx.Gfx) {
+    let zone = a.zone_at(a.scroll + 8.0)
+    for i in 0..46i32 {
+        let span: f32 = 24.0
+        let pace = 0.3 + gfx.hash(i, 81) * 0.5
+        let at = gfx.hash(i, 82) * span - a.scroll + a.t * (if zone == 3 { -1.6 } else { pace })
+        let x = at - std.f32.floor(at / span) * span - 12.0
+        let z = 4.0 - gfx.hash(i, 83) * 12.0
+        if zone == 3 {
+            let y = 8.0 - (a.t * (1.1 + pace) + gfx.hash(i, 84) * 9.0) % 9.0
+            g.set.put(a.art.chip, gfx.Pose { p: gfx.v3(x + gfx.sin(a.t + i.to_f32()) * 0.3, y, z), sx: 0.55, sy: 0.55, hot: 0.4 })
+        } else {
+            if i > 24 { continue }
+            let y = 0.4 + gfx.hash(i, 85) * 4.0 + gfx.sin(a.t * 0.7 + i.to_f32() * 2.0) * 0.35
+            let c = if zone == 2 { gfx.hex(0xB0FF70) } else { gfx.hex(0xFFE0A0) }
+            let k = 0.5 + 0.5 * gfx.sin(a.t * 1.8 + i.to_f32() * 5.0)
+            g.set.glow(gfx.v3(x, y, z), if zone == 2 { 0.34 } else { 0.20 }, gfx.fade(c, if zone == 2 { k * 1.6 } else { 0.22 + 0.3 * k }))
+        }
+    }
+    if zone < 2 { for i in 0..5i32 { g.set.shaft(gfx.v3(-11.0 + i.to_f32() * 5.0 + gfx.sin(a.t * 0.13 + i.to_f32()) * 0.8, 5.6, -5.0 - i.to_f32() * 0.7), 1.6 + gfx.hash(i, 91) * 1.6, 13.0, -0.52, gfx.fade(a.low, 0.10)) } }
+    if zone == 2 { g.set.glow(gfx.v3(-15.0, 21.0, -88.0), 15.0, gfx.fade(gfx.hex(0xA8C8FF), 0.8)); for i in 0..2i32 { g.set.glow(gfx.v3(-15.0, 21.0, -88.0), 5.5, gfx.fade(gfx.hex(0xF0F4FF), 1.9)) } }
+    if zone == 0 { g.set.glow(gfx.v3(-26.0, 25.0, -88.0), 32.0, gfx.fade(gfx.hex(0xFFF0C0), 0.75)) }
+    if zone == 1 { g.set.glow(gfx.v3(-17.0, 9.0, -88.0), 34.0, gfx.fade(gfx.hex(0xFF9040), 1.0)); g.set.glow(gfx.v3(-17.0, 9.0, -88.0), 9.0, gfx.fade(gfx.hex(0xFFE0A0), 2.2)) }
+}
+
+// ---------------------------------------------------------------- buildings
+
+@derive(Copy)
+struct Front { w: f32, h: f32, wall: u32, wall2: u32, trim: u32, roof: u32 }
+
+fn front(i: u8) -> Front {
+    match i {
+        0 => Front { w: 5.2, h: 4.8, wall: 0x7894B8, wall2: 0x5C7898, trim: 0xF0E4C8, roof: 0x4C5470 }
+        1 => Front { w: 5.4, h: 4.2, wall: 0xB06848, wall2: 0x8C4C38, trim: 0xE8C890, roof: 0x6C3C34 }
+        2 => Front { w: 4.4, h: 4.6, wall: 0x58A098, wall2: 0x407C78, trim: 0xF4ECD0, roof: 0x34505C }
+        3 => Front { w: 5.6, h: 4.0, wall: 0x786084, wall2: 0x5C4868, trim: 0xD0B890, roof: 0x443850 }
+        4 => Front { w: 5.4, h: 5.2, wall: 0xE0D0A8, wall2: 0xC4B088, trim: 0xFFF4D8, roof: 0x7C6848 }
+        5 => Front { w: 6.4, h: 5.6, wall: 0xC04C44, wall2: 0x983838, trim: 0xF4D498, roof: 0x5C2C38 }
+        6 => Front { w: 4.4, h: 4.2, wall: 0xF0ECE4, wall2: 0xD4D0D0, trim: 0xFFFFFF, roof: 0x5C5C74 }
+        _ => Front { w: 7.4, h: 4.2, wall: 0xD8904C, wall2: 0xB87038, trim: 0xF8E8C0, roof: 0x7C3830 }
+    }
+}
+
+/// A false-fronted building with its doorstep at `p`. `up` runs from 0 to 1 as it is raised.
+fn house(mut l: gfx.Layer, art: Art, p: gfx.V3, i: u8, up: f32, lights: bool, t: f32) {
+    let f = front(i)
+    let k = std.f32.max(up, 0.02)
+    let w = f.w
+    let h = f.h * k
+    let x = p.x
+    let y = p.y
+    let z = p.z
+    let hw = w * 0.5
+    let wood: u32 = 0x9C6C48
+    let wood2: u32 = 0x7C5038
+    l.build(gfx.v3(x, y, z - 2.6), gfx.v3(w - 0.3, h * 0.74, 4.6), gfx.SIDING, f.wall2, gfx.tone(f.wall2, 0.8))
+    if i == 6 {
+        // The chapel has a pitched roof and a steeple instead of a false front.
+        for side in [-1.0f32, 1.0f32] { l.block(gfx.v3(x + side * w * 0.26, y + h * 1.0, z - 2.4), gfx.v3(w * 0.70, 0.22, 5.2), gfx.turn(gfx.v3(0.0, 0.0, 1.0), side * -0.72), gfx.SHINGLE, gfx.hex(f.roof), gfx.hex(gfx.tone(f.roof, 0.7))) }
+        l.build(gfx.v3(x, y, z - 0.1), gfx.v3(w, h * 0.80, 0.3), gfx.SIDING, f.wall, f.wall2)
+        l.build(gfx.v3(x, y + h * 0.7, z - 0.7), gfx.v3(1.7, h * 0.75, 1.5), gfx.SIDING, f.wall, f.wall2)
+        l.build(gfx.v3(x, y + h * 1.45, z - 0.7), gfx.v3(2.1, 0.25, 1.9), gfx.PLAIN, f.trim, f.trim)
+        l.build(gfx.v3(x, y + h * 1.45 + 0.25, z - 0.7), gfx.v3(1.3, 0.7 * k, 1.2), gfx.SHINGLE, f.roof, gfx.tone(f.roof, 0.7))
+        l.build(gfx.v3(x, y + h * 1.45 + 0.9 * k, z - 0.7), gfx.v3(0.7, 0.8 * k, 0.6), gfx.SHINGLE, f.roof, gfx.tone(f.roof, 0.7))
+        l.build(gfx.v3(x, y + h * 1.45 + 1.6 * k, z - 0.7), gfx.v3(0.14, 1.1 * k, 0.14), gfx.PLAIN, 0xE8C060, 0xE8C060)
+        l.build(gfx.v3(x, y + h * 1.45 + 2.2 * k, z - 0.7), gfx.v3(0.6, 0.14, 0.14), gfx.PLAIN, 0xE8C060, 0xE8C060)
+    } else {
+        l.build(gfx.v3(x, y, z), gfx.v3(w, h, 0.3), gfx.SIDING, f.wall, f.wall2)
+        l.build(gfx.v3(x, y + h, z + 0.05), gfx.v3(w + 0.5, 0.26, 0.6), gfx.PLAIN, f.trim, f.trim)
+        if i == 4 || i == 5 { l.build(gfx.v3(x, y + h + 0.26, z), gfx.v3(w * 0.45, 0.7 * k, 0.3), gfx.SIDING, f.wall, f.wall2); l.build(gfx.v3(x, y + h + 0.26 + 0.7 * k, z + 0.05), gfx.v3(w * 0.45 + 0.4, 0.2, 0.5), gfx.PLAIN, f.trim, f.trim) }
+        for side in [-1.0f32, 1.0f32] { l.build(gfx.v3(x + side * (hw - 0.1), y, z + 0.12), gfx.v3(0.24, h, 0.24), gfx.PLAIN, f.trim, f.trim) }
+    }
+    // The porch.
+    l.build(gfx.v3(x, y - 0.1, z + 1.1), gfx.v3(w + 0.3, 0.3, 2.1), gfx.SIDING, wood, wood2)
+    let eaves = std.f32.min(2.35, h * 0.55)
+    if i != 6 {
+        l.block(gfx.v3(x, y + eaves + 0.26, z + 1.05), gfx.v3(w + 0.6, 0.16, 2.3), gfx.turn(gfx.v3(1.0, 0.0, 0.0), 0.22), gfx.SHINGLE, gfx.hex(f.roof), gfx.hex(gfx.tone(f.roof, 0.7)))
+        for side in [-1.0f32, -0.36f32, 0.36f32, 1.0f32] { l.build(gfx.v3(x + side * (hw - 0.05), y + 0.2, z + 2.0), gfx.v3(0.15, eaves - 0.2, 0.15), gfx.PLANK, f.trim, gfx.tone(f.trim, 0.8)) }
+    }
+    if up < 0.95 { return }
+    let dark: u32 = 0x3C2430
+    let glass: u32 = if lights { 0xFFC468 } else { 0x9CC8E0 }
+    let pane = gfx.hex(glass)
+    if !lights { pane = gfx.Col { r: pane.r * 0.32, g: pane.g * 0.32, b: pane.b * 0.32, a: 1.0 } }
+    l.build(gfx.v3(x, y + 0.2, z + 0.2), gfx.v3(1.15, 1.9, 0.12), gfx.PLANK, gfx.tone(f.trim, 0.55), dark)
+    for side in [-1.0f32, 1.0f32] {
+        l.block(gfx.v3(x + side * w * 0.31, y + 1.25, z + 0.2), gfx.v3(1.0, 1.1, 0.1), gfx.NO_TURN, gfx.WINDOW, pane, gfx.hex(f.trim))
+        if h > 4.4 && i != 6 { l.block(gfx.v3(x + side * w * 0.32, y + h * 0.77, z + 0.2), gfx.v3(0.8, 0.9, 0.1), gfx.NO_TURN, gfx.WINDOW, pane, gfx.hex(f.trim)) }
+    }
+    if i < 6 {
+        l.build(gfx.v3(x, y + h * 0.66, z + 0.22), gfx.v3(1.8, 1.3, 0.14), gfx.PLANK, 0x5C3828, 0x4C2C24)
+        l.put(art.icons[i.to_u64() + 1], gfx.Pose { p: gfx.v3(x, y + h * 0.66 + 0.65, z + 0.34), sx: 1.15, sy: 1.15, hot: 0.35 })
+    }
+    if i == 3 { l.glow(gfx.v3(x + 1.7, y + 0.9, z + 0.8), 2.2, gfx.fade(gfx.hex(0xFF6020), 0.5 + 0.15 * gfx.sin(t * 7.0))) }
+    if lights {
+        l.lamp(gfx.v3(x, y + 1.7, z + 2.0), 6.0, gfx.lit(0xFFA850, 1.9 + 0.1 * gfx.sin(t * 5.0 + x)))
+        l.stand(art.props[LANTERN], gfx.v3(x + hw * 0.36, y + eaves - 1.0, z + 2.1), 0.7)
+        l.glow(gfx.v3(x + hw * 0.36, y + eaves - 0.6, z + 2.3), 1.9, gfx.fade(gfx.hex(0xFFA040), 0.55))
+    }
+}
+
+/// A plot nobody has built on. The next one has its timbers up.
+fn plot(mut l: gfx.Layer, art: Art, p: gfx.V3, next: bool) {
+    let w: f32 = 2.6
+    for x in [-w, w] { for z in [0.0f32, -4.0f32] { l.build(gfx.v3(p.x + x, p.y, p.z + z), gfx.v3(0.2, if next { 3.6 } else { 0.8 }, 0.2), gfx.PLANK, 0xB88858, 0x946840) } }
+    if next {
+        for y in [1.7f32, 3.5f32] {
+            for z in [0.0f32, -4.0f32] { l.block(gfx.v3(p.x, p.y + y, p.z + z), gfx.v3(w * 2.0 + 0.5, 0.18, 0.18), gfx.NO_TURN, gfx.SIDING, gfx.hex(0xC89864), gfx.hex(0x9C7048)) }
+            for x in [-w, w] { l.block(gfx.v3(p.x + x, p.y + y, p.z - 2.0), gfx.v3(0.18, 0.18, 4.2), gfx.NO_TURN, gfx.SIDING, gfx.hex(0xC89864), gfx.hex(0x9C7048)) }
+        }
+        l.beam(gfx.v3(p.x - w, p.y + 0.1, p.z), gfx.v3(p.x, p.y + 1.7, p.z), 0.14, gfx.PLANK, 0xB88858, 0x946840)
+        for i in 0..3i32 { l.block(gfx.v3(p.x + 1.2, p.y + 0.14 + i.to_f32() * 0.2, p.z + 1.2), gfx.v3(2.6, 0.18, 0.7), gfx.turn(gfx.v3(0.0, 1.0, 0.0), 0.12 - i.to_f32() * 0.1), gfx.SIDING, gfx.hex(0xD0A070), gfx.hex(0xA87C50)) }
+        l.stand(art.props[BARREL], gfx.v3(p.x - 1.7, p.y, p.z + 1.3), 1.0)
+    } else {
+        l.block(gfx.v3(p.x, p.y + 0.7, p.z), gfx.v3(w * 2.0, 0.05, 0.05), gfx.NO_TURN, gfx.PLAIN, gfx.hex(0xE8D8B0), gfx.hex(0xE8D8B0))
+        l.stand(art.props[BUSH], gfx.v3(p.x - 1.0, p.y, p.z - 1.8), 1.0)
+        l.stand(art.props[DRY_TUFT], gfx.v3(p.x + 1.4, p.y, p.z - 1.0), 1.0)
+    }
+}
+
+/// The 3:10, standing at `p` with steam up.
+fn train(mut l: gfx.Layer, art: Art, p: gfx.V3, t: f32) {
+    let iron: u32 = 0x4C5468
+    let red: u32 = 0xB83C34
+    let brass: u32 = 0xE8B848
+    let x = p.x
+    let y = p.y + 0.9
+    let z = p.z
+    l.build(gfx.v3(x, y - 0.1, z), gfx.v3(7.6, 0.35, 1.6), gfx.METAL, red, gfx.tone(red, 0.7))
+    l.build(gfx.v3(x + 1.2, y + 0.25, z), gfx.v3(4.6, 1.6, 1.4), gfx.METAL, iron, gfx.tone(iron, 0.7))
+    for i in 0..3i32 { l.build(gfx.v3(x - 0.4 + i.to_f32() * 1.5, y + 0.2, z), gfx.v3(0.16, 1.72, 1.52), gfx.PLAIN, brass, brass) }
+    l.build(gfx.v3(x + 2.8, y + 1.8, z), gfx.v3(0.55, 1.2, 0.55), gfx.METAL, iron, iron)
+    l.build(gfx.v3(x + 2.8, y + 2.9, z), gfx.v3(0.95, 0.35, 0.95), gfx.PLAIN, brass, brass)
+    l.build(gfx.v3(x + 1.2, y + 1.8, z), gfx.v3(0.6, 0.5, 0.6), gfx.PLAIN, brass, brass)
+    l.build(gfx.v3(x - 2.5, y + 0.25, z), gfx.v3(2.2, 2.6, 1.7), gfx.PLANK, red, gfx.tone(red, 0.75))
+    l.build(gfx.v3(x - 2.5, y + 2.85, z), gfx.v3(2.8, 0.2, 2.1), gfx.METAL, iron, iron)
+    l.block(gfx.v3(x - 2.5, y + 1.9, z + 0.88), gfx.v3(1.1, 0.9, 0.08), gfx.NO_TURN, gfx.WINDOW, gfx.hex(0xFFC468), gfx.hex(brass))
+    l.block(gfx.v3(x + 4.1, y - 0.2, z), gfx.v3(1.0, 0.7, 1.5), gfx.turn(gfx.v3(0.0, 0.0, 1.0), -0.5), gfx.METAL, gfx.hex(red), gfx.hex(red))
+    for i in 0..5i32 { l.put(art.props[WHEEL], gfx.Pose { p: gfx.v3(x - 3.0 + i.to_f32() * 1.55, p.y + 0.72, z + 0.86), sx: 0.76, sy: 0.76 }) }
+    l.glow(gfx.v3(x + 3.7, y + 1.2, z + 0.4), 3.4, gfx.fade(gfx.hex(0xFFE0A0), 0.9))
+    l.lamp(gfx.v3(x + 4.4, y + 1.0, z + 1.0), 7.0, gfx.lit(0xFFD890, 2.4))
+    for i in 0..6i32 {
+        let k = (t * 0.45 + i.to_f32() / 6.0) % 1.0
+        let s = 1.0 + k * 2.6
+        l.put(art.puff, gfx.Pose { p: gfx.v3(x + 2.8 - k * 2.6, y + 3.4 + k * 3.4, z), sx: s * (1.0 - k * 0.5), sy: s * (1.0 - k * 0.5), tint: gfx.Col { r: 0.85, g: 0.80, b: 0.88, a: 0.0 } })
+    }
+}

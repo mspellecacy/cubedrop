@@ -1,0 +1,10 @@
+/// CUBEDROP: falling crates, a long trail and a town to build. Talks straight to SDL2 and OpenGL 3.3.
+Package {
+    name: "cubedrop"
+    version: "0.1.0"
+    entry: "game.main"
+    ffi: Ffi {
+        symbols: ["SDL_*", "gl*"]
+        linux: Link { libs: ["SDL2rt", "GL"], lib_dirs: ["native"] }
+    }
+}

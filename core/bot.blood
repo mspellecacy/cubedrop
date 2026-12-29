@@ -1,0 +1,92 @@
+/// A greedy player: it rides behind the title and measures the balance.
+namespace core
+
+@derive(Copy)
+pub struct Plan { rot: u8, x: i32 }
+
+/// How good the well looks with the piece there: groups that blow, then a low, even well.
+fn grade(r: Run, p: Piece) -> f32 {
+    let cells = r.cells.clone()
+    let tops: Vec<i32> = Vec.filled(W.to_u64(), 0)
+    for x in 0..W { for y in 0..H { if cells[(y * W + x).to_u64()] != 0 { tops[x.to_u64()] = y + 1 } } }
+    let put: Vec<u64> = []
+    // Lowest crates first: each drops to the top of its column.
+    for y in 0..4i32 {
+        for i in 0..4u64 {
+            let c = p.cell(i)
+            if c.y != p.y + y { continue }
+            let at = (tops[c.x.to_u64()] * W + c.x).to_u64()
+            if at >= cells.len() { return -100000.0 }
+            tops[c.x.to_u64()] += 1
+            cells[at] = p.load.crate(i)
+            put.push(at)
+        }
+    }
+    let seen: Vec<bool> = Vec.filled(cells.len(), false)
+    let score: f32 = 0.0
+    for at in put {
+        if seen[at] { continue }
+        let g = group(cells, at, mut seen)
+        score += if g.len() >= MATCH { 8.0 + g.len().to_f32() * 1.5 } else { g.len().to_f32() * 0.5 }
+    }
+    let top: i32 = 0
+    for t in tops { score -= t.to_f32() * t.to_f32() * 0.06; if t > top { top = t } }
+    score - (if top > 13 { (top - 13).to_f32() * 6.0 } else { 0.0 })
+}
+
+pub fn plan(r: Run) -> Plan {
+    let best = Plan { rot: 0, x: r.piece.x }
+    let score: f32 = -1000000.0
+    for rot in 0..4u8 {
+        for x in -2i32..10i32 {
+            let p = Piece { rot, x, ..r.piece }
+            if r.fits(p) {
+                while r.fits(Piece { y: p.y - 1, ..p }) { p.y -= 1 }
+                let s = grade(r, p)
+                if s > score {
+                    score = s
+                    best = Plan { rot, x }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The next key press that brings the piece closer to the plan.
+pub fn press(r: Run, want: Plan) -> Keys {
+    if r.choosing() { return Keys { confirm: true } }
+    if r.stage != .Fall { return Keys {} }
+    if r.piece.rot != want.rot {
+        return if (want.rot + 4 - r.piece.rot) % 4 == 3 { Keys { ccw: true } } else { Keys { cw: true } }
+    }
+    if r.piece.x < want.x { return Keys { right_hit: true } }
+    if r.piece.x > want.x { return Keys { left_hit: true } }
+    Keys { drop: true }
+}
+
+/// Plays the bot a few presses a second, so an eye can follow it.
+@derive(Copy)
+pub struct Hand { want: Plan, clock: f32 = 0.0, last: i32 = -1, gap: f32 = 0.12, think: f32 = 0.0, botch: i32 = 0, reach: bool = false }
+
+pub fn Hand.new(gap: f32, think: f32) -> Hand { Hand { want: Plan { rot: 0, x: 3 }, gap, think } }
+
+pub fn Hand.keys(mut h: Hand, r: Run, dt: f32) -> Keys {
+    if r.pieces != h.last {
+        h.want = plan(r)
+        // A beginner puts every so many pieces somewhere silly.
+        if h.botch > 0 && r.pieces % h.botch == 0 { h.want = Plan { rot: 0, x: r.pieces * 7 % 7 } }
+        h.last = r.pieces
+        // Now and then it reaches for an item, when there is somebody to use it on.
+        h.reach = r.facing() && r.pieces % 3 == 0 && (r.bag[0] != NO_ITEM || r.bag[1] != NO_ITEM || r.bag[2] != NO_ITEM)
+        h.clock = -h.think
+    }
+    h.clock += dt
+    if h.clock < h.gap { return Keys {} }
+    h.clock = 0.0
+    if h.reach && r.stage == .Fall && !r.choosing() {
+        h.reach = false
+        return Keys { item: 4 }
+    }
+    press(r, h.want)
+}

@@ -1,0 +1,262 @@
+/// Every sound is made at startup, and a small band plays the score as it goes.
+namespace audio
+
+const RATE: f32 = 44100.0
+
+pub const GUN: u64 = 0
+pub const BOOM: u64 = 1
+pub const TICK: u64 = 2
+pub const TURN: u64 = 3
+pub const THUD: u64 = 4
+pub const CLEAR: u64 = 5
+pub const COIN: u64 = 6
+pub const LATCH: u64 = 7
+pub const OUCH: u64 = 8
+pub const CLANG: u64 = 9
+pub const RATTLE: u64 = 10
+pub const CAVE: u64 = 11
+pub const FANFARE: u64 = 12
+pub const LOSE: u64 = 13
+pub const HAMMER: u64 = 14
+pub const BLIP: u64 = 15
+pub const CARD: u64 = 16
+pub const RICOCHET: u64 = 17
+pub const STEAM: u64 = 18
+const GUITAR: u64 = 19
+const BASS: u64 = 20
+const WHISTLE: u64 = 21
+const SHAKER: u64 = 22
+const SNARE: u64 = 23
+const KICK: u64 = 24
+const HARP: u64 = 25
+const BELL: u64 = 26
+
+pub const CAMP: i32 = 0
+pub const TOWN: i32 = 1
+/// Rides use this plus the place.
+pub const TRAIL: i32 = 2
+
+@derive(Copy)
+struct Voice { sound: u64, at: f32, rate: f32, vol: f32, pan: f32, music: bool }
+
+pub struct Mixer {
+    dev: u32
+    sounds: Vec<Vec<f32>>
+    voices: Vec<Voice>
+    song: i32 = 0
+    /// A boss is here, or the edge is near: quicker and fuller.
+    tense: bool = false
+    playing: i32 = -1
+    step: i32 = 0
+    until: f32 = 0.0
+    mute: bool = false
+    /// Quietens the band, 0 to 1.
+    duck: f32 = 0.0
+    out: Vec<f32>
+}
+
+fn sin(x: f32) -> f32 { std.f32.sin(x * std.f32.TAU) }
+fn decay(t: f32, k: f32) -> f32 { std.f32.exp(-t * k) }
+fn hiss(t: f32) -> f32 {
+    let v = std.f32.sin(t * 91234.7) * 43758.547
+    (v - std.f32.floor(v)) * 2.0 - 1.0
+}
+
+/// Samples a wave, softened by a low-pass: 1 leaves it alone.
+fn render(secs: f32, soft: f32, f: f32 -> f32) -> Vec<f32> {
+    let n = (secs * RATE).to_i32()
+    let out: Vec<f32> = Vec.with_capacity(n.to_u64())
+    let low: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / RATE
+        low += (f(t) - low) * soft
+        out.push(low * std.f32.min((secs - t) * 60.0, 1.0) * std.f32.min(t * 1500.0, 1.0))
+    }
+    out
+}
+
+/// A plucked string: noise going round a loop, a little duller each time.
+fn string(hz: f32, secs: f32, damp: f32) -> Vec<f32> {
+    let n = (RATE / hz).to_i32().to_u64()
+    let ring: Vec<f32> = []
+    let low: f32 = 0.0
+    for i in 0..n { low += (hiss(i.to_f32() * 0.0137) - low) * 0.55; ring.push(low) }
+    let out: Vec<f32> = []
+    let k: u64 = 0
+    for i in 0..(secs * RATE).to_i32() {
+        let j = (k + 1) % n
+        let v = ring[k]
+        ring[k] = (v + ring[j]) * 0.5 * damp
+        k = j
+        out.push(v * std.f32.min((secs - i.to_f32() / RATE) * 30.0, 1.0))
+    }
+    out
+}
+
+/// Notes one after another on a bright bell of a piano.
+fn tune(notes: Vec<f32>, gap: f32, ring: f32) -> Vec<f32> {
+    render(gap * notes.len().to_f32() + 0.9, 0.7) { t =>
+        let s: f32 = 0.0
+        for i in 0..notes.len() {
+            let u = t - i.to_f32() * gap
+            if u > 0.0 { s += (sin(notes[i] * u) + 0.5 * sin(notes[i] * 2.004 * u) + 0.25 * sin(notes[i] * 3.01 * u) * decay(u, 9.0)) * decay(u, ring) * 0.20 }
+        }
+        s
+    }
+}
+
+fn sounds() -> Vec<Vec<f32>> {
+    [
+        render(0.55, 0.62) { t => (hiss(t) * decay(t, 26.0) * 1.1 + hiss(t * 0.31) * decay(t, 7.0) * 0.25 + sin(120.0 * t - 160.0 * t * t) * decay(t, 22.0)) * 0.62 }
+        render(1.20, 0.22) { t => (hiss(t) * decay(t, 5.0) * 1.8 + sin(62.0 * t - 18.0 * t * t) * decay(t, 4.5) * 1.3) * 0.70 }
+        render(0.03, 0.8) { t => sin(900.0 * t) * decay(t, 140.0) * 0.20 }
+        render(0.05, 0.7) { t => sin(520.0 * t + 1800.0 * t * t) * decay(t, 80.0) * 0.24 }
+        render(0.16, 0.35) { t => (sin(110.0 * t - 190.0 * t * t) + hiss(t) * decay(t, 90.0)) * decay(t, 26.0) * 0.85 }
+        render(0.42, 0.7) { t => (hiss(std.f32.floor(t * 5200.0) / 5200.0) * decay(t, 13.0) * 0.5 + sin(330.0 * t + 420.0 * t * t) * decay(t, 9.0) * 0.4) * 0.6 }
+        render(0.34, 0.9) { t => (sin(1318.5 * t) * (if t < 0.06 { 1.0 } else { 0.0 }) + sin(1975.5 * t) * (if t >= 0.06 { decay(t - 0.06, 12.0) } else { 0.0 })) * 0.17 }
+        render(0.22, 0.85) { t => (hiss(t) * decay(t, 90.0) + (if t > 0.08 { (hiss(t) + sin(1450.0 * t)) * decay(t - 0.08, 50.0) } else { 0.0 })) * 0.40 }
+        render(0.32, 0.45) { t => (sin(170.0 * t - 170.0 * t * t) * decay(t, 11.0) + hiss(t) * decay(t, 34.0) * 0.8) * 0.85 }
+        render(0.50, 0.9) { t => (sin(1210.0 * t) + sin(1873.0 * t) * 0.7 + sin(2741.0 * t) * 0.5) * decay(t, 11.0) * 0.20 }
+        render(0.55, 0.9) { t => hiss(t) * (if sin(27.0 * t) > 0.2 { 1.0 } else { 0.1 }) * std.f32.min(t * 6.0, 1.0) * decay(t, 3.0) * 0.26 }
+        render(1.50, 0.13) { t => hiss(t) * (0.5 + 0.5 * hiss(std.f32.floor(t * 22.0))) * decay(t, 2.4) * 2.6 }
+        tune([440.0, 523.25, 659.25, 880.0, 659.25, 880.0, 1046.5], 0.11, 3.6)
+        render(1.9, 0.6) { t =>
+            let k = std.f32.min(std.f32.floor(t / 0.34), 3.0)
+            let u = t - k * 0.34
+            let hz = 293.66 * std.f32.exp2((if k < 1.0 { 0.0 } else { if k < 2.0 { -2.0 } else { if k < 3.0 { -4.0 } else { -7.0 } } }) / 12.0)
+            let w = hz * t + 0.12 * sin(5.0 * t)
+            (sin(w) + 0.5 * sin(2.0 * w) + 0.25 * sin(3.0 * w)) * decay(u, if k < 3.0 { 2.5 } else { 2.0 }) * 0.26
+        }
+        render(0.14, 0.55) { t => (hiss(t) * decay(t, 80.0) + sin(320.0 * t) * decay(t, 38.0)) * 0.70 }
+        render(0.05, 0.8) { t => sin(660.0 * t) * decay(t, 60.0) * 0.26 }
+        render(0.13, 0.5) { t => hiss(t) * decay(std.f32.abs(t - 0.04), 60.0) * 0.45 }
+        render(0.36, 0.9) { t => sin(2600.0 * t - 2300.0 * t * t) * decay(t, 9.0) * 0.16 + hiss(t) * decay(t, 120.0) * 0.3 }
+        render(1.10, 0.8) { t => (sin(587.0 * t) + sin(740.0 * t) + sin(880.0 * t) * 0.8 + hiss(t) * 0.35) * std.f32.min(t * 14.0, 1.0) * std.f32.min((1.10 - t) * 5.0, 1.0) * 0.13 }
+        string(220.0, 1.2, 0.996)
+        string(110.0, 0.9, 0.990)
+        render(0.80, 0.6) { t => (sin(880.0 * t + 0.10 * sin(5.6 * t) * std.f32.min(t * 5.0, 1.0)) + hiss(t) * 0.05) * std.f32.min(t * 22.0, 1.0) * decay(t, 2.2) * 0.26 }
+        render(0.06, 0.95) { t => hiss(t) * decay(t, 60.0) * 0.17 }
+        render(0.16, 0.7) { t => hiss(t) * decay(t, 24.0) * 0.34 }
+        render(0.20, 0.35) { t => sin(95.0 * t - 170.0 * t * t) * decay(t, 16.0) * 0.95 }
+        render(0.90, 0.5) { t =>
+            let w = 440.0 * t + 0.07 * sin(5.2 * t)
+            std.f32.tanh((sin(w) + 0.7 * sin(2.0 * w) + 0.5 * sin(3.0 * w)) * (1.2 + 0.4 * sin(5.2 * t))) * std.f32.min(t * 14.0, 1.0) * decay(t, 2.0) * 0.16
+        }
+        render(2.40, 0.8) { t => (sin(220.0 * t) + 0.6 * sin(607.0 * t) * decay(t, 3.0) + 0.4 * sin(1190.0 * t) * decay(t, 7.0)) * decay(t, 1.7) * 0.26 }
+    ]
+}
+
+/// Opens the sound card. The game carries on in silence without one.
+pub fn Mixer.open(on: bool) -> Mixer needs { gfx.Sdl } {
+    let m = Mixer { dev: 0, sounds: [], voices: [], out: [] }
+    if on && gfx.Sdl.init(0x10) == 0 {
+        // SDL_AudioSpec: rate, then 32-bit float in stereo, then the buffer size.
+        let want: [u32; 8] = [44100, 0x8120 + 2 * 65536, 1024, 0, 0, 0, 0, 0]
+        m.dev = gfx.Sdl.open_audio(0, 0, want, 0, 0)
+        if m.dev != 0 {
+            m.sounds = sounds()
+            gfx.Sdl.pause_audio(m.dev, 0)
+        }
+    }
+    m
+}
+
+pub fn Mixer.play(mut m: Mixer, sound: u64, rate: f32, vol: f32, pan: f32) {
+    if m.dev == 0 || m.voices.len() > 44 { return }
+    m.voices.push(Voice { sound, at: 0.0, rate, vol, pan, music: false })
+}
+
+fn Mixer.note(mut m: Mixer, sound: u64, semis: i32, vol: f32, pan: f32) {
+    if m.voices.len() > 44 { return }
+    m.voices.push(Voice { sound, at: 0.0, rate: std.f32.exp2(semis.to_f32() / 12.0), vol, pan, music: true })
+}
+
+/// Four-bar tunes in A minor, in eighth notes: semitones above A, or 99 to rest.
+const TUNES: [i32; 128] = [
+    0, 99, 3, 5, 7, 99, 99, 99, 10, 99, 7, 99, 5, 99, 3, 99, 5, 99, 99, 3, 5, 99, 7, 99, 0, 99, 99, 99, 99, 99, 99, 99
+    12, 99, 99, 7, 10, 99, 7, 99, 5, 99, 3, 99, 5, 7, 99, 99, 3, 99, 0, 99, -2, 99, 0, 99, 99, 99, 3, 99, -2, 99, 99, 99
+    0, 0, 7, 99, 7, 5, 3, 99, 5, 5, 10, 99, 10, 7, 5, 99, 7, 7, 12, 99, 10, 99, 7, 99, 5, 3, 5, 99, 0, 99, 99, 99
+    12, 99, 11, 99, 12, 99, 7, 99, 8, 99, 7, 99, 3, 99, 99, 99, 5, 99, 3, 99, 2, 99, 3, 99, -1, 99, 99, 99, 99, 99, 99, 99
+]
+
+/// Plays one eighth note.
+fn Mixer.strike_up(mut m: Mixer) {
+    if m.playing != m.song { m.playing = m.song; m.step = 0 }
+    let s = m.step
+    m.step = (s + 1) % 256
+    let at = s % 8
+    let bar = s / 8
+    let ride = m.song >= TRAIL
+    let zone = m.song - TRAIL
+    let night = zone == 2 || m.song == CAMP
+    // Roots in semitones from A, and whether each chord is minor.
+    let roots: [i32; 4] = if m.song == TOWN { [3, 10, 5, 3] } else { match zone { 1 => [0, 8, 3, 10], 2 => [0, 5, 8, 7], 3 => [0, 3, 10, 5], _ => [0, 3, 10, 5] } }
+    let root = roots[(bar % 4).to_u64()]
+    let minor = root == 0 || (root == 5 && zone == 2)
+    let third: i32 = if minor { 3 } else { 4 }
+    if night && !m.tense {
+        // By the fire: a slow arpeggio, a bell and a lonely whistle.
+        let arp: [i32; 8] = [0, 7, 12, 12 + third, 19, 12 + third, 12, 7]
+        m.note(GUITAR, root - 12 + arp[at.to_u64()], 0.42, 0.35)
+        if at == 0 { m.note(BASS, root - (if root > 4 { 12 } else { 0 }), 0.55, 0.5) }
+        if s % 64 == 0 { m.note(BELL, 0, 0.45, 0.6) }
+        if ride && at % 4 == 0 { m.note(KICK, -4, 0.35, 0.5) }
+    } else {
+        // A gallop: long, short-short.
+        if at % 4 == 0 { m.note(BASS, root - (if at == 4 { 5 } else { 0 }) - (if root > 4 { 12 } else { 0 }), 0.62, 0.5); m.note(KICK, 0, if ride { 0.55 } else { 0.35 }, 0.5) }
+        if at % 4 == 2 || at % 4 == 3 {
+            for k in [0i32, third, 7i32] { m.note(GUITAR, root + k - (if root > 7 { 12 } else { 0 }), if at % 4 == 2 { 0.26 } else { 0.17 }, 0.3) }
+        }
+        if ride { if at % 4 == 2 { m.note(SNARE, 0, 0.42, 0.55) } }
+        m.note(SHAKER, 0, if at % 2 == 0 { 0.5 } else { 0.8 }, 0.7)
+        if m.tense { m.note(SNARE, 4, if at % 2 == 1 { 0.20 } else { 0.32 }, 0.6); if at == 0 { m.note(BELL, root - 12, 0.30, 0.4) } }
+    }
+    // The tune sits out every third round.
+    let round = s / 32
+    if round % 3 == 2 && !m.tense { return }
+    let pick = if m.song == CAMP { 0 } else { if m.song == TOWN { 1 } else { if zone == 2 { 3 } else { if round % 2 == 0 { 2 } else { zone % 2 } } } }
+    let n = TUNES[(pick * 32 + s % 32).to_u64()]
+    if n < 99 {
+        if m.song == TOWN || (ride && round % 4 >= 2) { m.note(HARP, n, 0.42, 0.62) } else { m.note(WHISTLE, n, 0.46, 0.6) }
+        if ride && zone != 2 { m.note(GUITAR, n + 12, 0.16, 0.7) }
+    }
+}
+
+/// Tops up the sound card's queue.
+pub fn Mixer.pump(mut m: Mixer) needs { gfx.Sdl } {
+    if m.dev == 0 { return }
+    let have = gfx.Sdl.queued(m.dev) / 8
+    if have >= 3600 { return }
+    m.out.clear()
+    let bpm: f32 = match m.song { 0 => 76.0, 1 => 104.0, 2 => 126.0, 3 => 132.0, 4 => 92.0, _ => 138.0 }
+    if m.tense { bpm = std.f32.max(bpm, 128.0) + 14.0 }
+    let gap = 30.0 / bpm * RATE
+    for _ in 0..(3600 - have) {
+        m.until -= 1.0
+        if m.until <= 0.0 {
+            m.until += gap
+            m.strike_up()
+        }
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        let band = 0.80 * (1.0 - m.duck * 0.75)
+        for v in mut m.voices {
+            let s: view Vec<f32> = m.sounds[v.sound]
+            let i = v.at.to_i64().to_u64()
+            if i + 1 < s.len() {
+                let f = v.at - std.f32.floor(v.at)
+                let x = (s[i] * (1.0 - f) + s[i + 1] * f) * v.vol * (if v.music { band } else { 1.0 })
+                l += x * (1.15 - v.pan * 0.8)
+                r += x * (0.35 + v.pan * 0.8)
+            }
+            v.at += v.rate
+        }
+        let g: f32 = if m.mute { 0.0 } else { 0.9 }
+        m.out.push(std.f32.tanh(l * g))
+        m.out.push(std.f32.tanh(r * g))
+    }
+    let lens: Vec<f32> = []
+    for s in m.sounds { lens.push(s.len().to_f32()) }
+    m.voices.retain { v => v.at < lens[v.sound] }
+    let _ = gfx.Sdl.queue(m.dev, m.out, (m.out.len() * 4).to_u32())
+}
